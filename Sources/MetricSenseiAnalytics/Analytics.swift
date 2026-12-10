@@ -22,6 +22,14 @@
 // problem can be fixed: at most 3 short reports an app run to /v1/errors, holding the SDK's version, the step, the
 // error and the iOS version. Never the visitor ID, events or anything about the person. Being offline isn't a
 // failure and is never reported.
+//
+// Session replay (1.4.0): a wireframe of the screen (boxes, colours, image placeholders, text only where the app
+// unmasked it), screen names and taps, never pixels. It records only when the app called setReplayConsent(true)
+// (now or in an earlier run), the site's replay setting is on (it arrives in the "replay" field of the answer to
+// each batch) and the session is in the site's sample. The logic is in Replay.swift, the screen reading in
+// ReplayCapture.swift (iOS only). Recording data stays in memory; only the settings and the consent flag are kept.
+//
+// optOut() stops everything (events and replay) until optIn(), and is kept between app runs.
 
 import Foundation
 #if canImport(UIKit) && !os(watchOS)
@@ -76,6 +84,15 @@ public final class Analytics: @unchecked Sendable {
     private var backoff: TimeInterval = 0
     /// Called (on `queue`) once nothing is being sent; used to hold the app open briefly in the background.
     private var idleWaiters: [() -> Void] = []
+    /// True while the person has opted out (kept in UserDefaults): nothing is queued, sent or recorded.
+    private var optedOut: Bool
+    /// True for the shared instance, which watches the app (and, on iOS, captures the screen for replay). Test
+    /// instances never capture.
+    private let observesApp: Bool
+    /// Session replay's logic (Replay.swift). Used only on `queue`. Set at the end of init (it needs `self`).
+    private var replay: ReplayController!
+    /// Replay's one-second timer; runs only while replay could record and the app is on screen.
+    private var replayTimer: DispatchSourceTimer?
 
     /// The shared instance: the standard UserDefaults, a queue file in the caches folder, the shared URLSession.
     convenience init() {
@@ -91,8 +108,26 @@ public final class Analytics: @unchecked Sendable {
         self.defaults = defaults
         self.storeURL = storeURL
         self.urlSession = urlSession
+        self.optedOut = defaults.bool(forKey: Self.optOutKey)
+        self.observesApp = observeApp
+        self.replay = ReplayController(deps: ReplayDependencies(
+            clock: { Int64((Date().timeIntervalSince1970 * 1000).rounded()) },
+            capture: { [weak self] maskText, done in self?.captureScreen(maskText: maskText, done: done) },
+            send: { [weak self] url, body, done in self?.postReplay(url: url, body: body, done: done) },
+            session: { [weak self] in
+                guard let self = self else { return (sid: "", vid: "") }
+                return (sid: self.session, vid: self.visitorId)
+            },
+            prefs: UserDefaultsReplayPrefs(defaults: defaults),
+            os: "iOS",
+            randomHex: { count in String(Analytics.randomHex(bytes: (count + 1) / 2).prefix(count)) }
+        ))
+        self.replay.setOptedOut(optedOut)
         if observeApp { observeAppState() }
     }
+
+    /// Where the opt-out flag is kept in UserDefaults.
+    static let optOutKey = "msa_opted_out"
 
     /// Start sending. `host` is for testing environments (e.g. https://analytics.api.dev.metricsensei.com).
     /// Safe to call more than once: the latest site ID and host are used and one send timer runs.
@@ -104,12 +139,28 @@ public final class Analytics: @unchecked Sendable {
             self.configured = true
             self.loadStoreLocked()
             if !self.inBackground { self.startTimerLocked() }
+            self.replay.configure(site: siteId, app: self.appId, host: host)
+            self.syncReplayTimerLocked()
         }
+        #if canImport(UIKit) && os(iOS)
+        if observesApp {
+            // Keyboard and tap watching live on the main thread; taps go to the replay controller on `queue`.
+            DispatchQueue.main.async { [weak self] in
+                _ = ReplayCapture.shared // starts watching the keyboard
+                ReplayCapture.onTap = { x, y in
+                    guard let self = self else { return }
+                    self.queue.async { self.replay.addTap(x: x, y: y) }
+                }
+            }
+        }
+        #endif
     }
 
     /// A screen view (counted like a page view, path "/<name>").
     public func screen(_ name: String) {
         queue.async {
+            if self.optedOut { return }
+            self.replay.setScreen(name)
             self.touchSession()
             self.screenCount += 1
             self.screenName = "/" + name.replacingOccurrences(of: " ", with: "-")
@@ -123,6 +174,7 @@ public final class Analytics: @unchecked Sendable {
     /// finite numbers are left out (JSON can't carry NaN or infinity).
     public func track(_ name: String, props: [String: Any] = [:], revenue: Double? = nil, currency: String? = nil) {
         queue.async {
+            if self.optedOut { return }
             self.touchSession()
             var pr: [String: Any] = props.filter {
                 $0.value is String || $0.value is Bool || $0.value is Int || (($0.value as? Double)?.isFinite ?? false)
@@ -133,23 +185,93 @@ public final class Analytics: @unchecked Sendable {
         }
     }
 
-    /// Forget the visitor ID (a new one is made on the next event). Events already queued keep the old one.
+    /// Forget the visitor ID (a new one is made on the next event) and end the session. Events already queued
+    /// keep the old one. Replay stops for the old session and drops anything it hadn't sent.
     public func reset() {
-        queue.async { self.defaults.removeObject(forKey: "msa_visitor"); self.session = "" }
+        queue.async {
+            self.defaults.removeObject(forKey: "msa_visitor")
+            self.session = ""
+            self.replay.reset()
+        }
     }
 
-    /// Send what is queued now. The SDK already does this when the app goes to the background.
-    public func flush() { queue.async { self.flushLocked(force: true) } }
+    /// Send what is queued now (events and replay). The SDK already does this when the app goes to the background.
+    public func flush() {
+        queue.async {
+            self.flushLocked(force: true)
+            self.replay.flush()
+        }
+    }
+
+    /// The person opted out: drop every waiting event (and the queue file) and every unsent replay chunk, send and
+    /// record nothing until `optIn()`. Kept between app runs. The visitor ID is kept (`reset()` forgets it).
+    public func optOut() {
+        queue.async {
+            self.optedOut = true
+            self.defaults.set(true, forKey: Self.optOutKey)
+            self.events.removeAll()
+            self.pending = nil
+            self.saveLocked()
+            self.replay.setOptedOut(true)
+            self.syncReplayTimerLocked()
+        }
+    }
+
+    /// Undo `optOut()`. Replay still needs consent (`setReplayConsent(true)`) and the site's replay setting.
+    public func optIn() {
+        queue.async {
+            self.optedOut = false
+            self.defaults.removeObject(forKey: Self.optOutKey)
+            self.replay.setOptedOut(false)
+            self.syncReplayTimerLocked()
+        }
+    }
+
+    /// True while the person has opted out (see `optOut()`).
+    public var isOptedOut: Bool { queue.sync { optedOut } }
+
+    /// The person's consent to session replay, kept between app runs. Nothing is recorded until this is called
+    /// with true (in this run or an earlier one); ask the person first. false stops recording at once and drops
+    /// every unsent chunk.
+    public func setReplayConsent(_ consent: Bool) {
+        queue.async {
+            self.replay.setConsent(consent)
+            self.syncReplayTimerLocked()
+        }
+    }
+
+    #if canImport(UIKit) && os(iOS)
+    /// Lets session replay show the text of `view` and of every view inside it (static labels you are happy to
+    /// show, such as headings and button titles). Sets the view's accessibilityIdentifier to "ms-unmask" when it
+    /// has none; a view with an identifier of its own keeps it and is remembered instead. You can also set an
+    /// accessibilityIdentifier starting "ms-unmask" yourself (e.g. in Interface Builder). Text fields and text
+    /// views being edited are never unmasked, and the site's "mask all text" setting overrides this.
+    public static func unmask(_ view: UIView) {
+        if Thread.isMainThread {
+            ReplayCapture.markUnmasked(view)
+        } else {
+            DispatchQueue.main.async { ReplayCapture.markUnmasked(view) }
+        }
+    }
+    #endif
 
     // MARK: - internals
 
-    /// This app's random visitor ID (32 hex characters), made and saved on first use.
-    var visitorId: String {
+    /// This app's random visitor ID (32 hex characters), made and saved on first use. Show it in the app's privacy
+    /// screen or send it with a privacy request (access or erasure): it is how this person's data and recordings
+    /// are found. Kept when opting out; `reset()` forgets it.
+    public var visitorId: String {
         if let v = defaults.string(forKey: "msa_visitor") { return v }
         let v = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         defaults.set(v, forKey: "msa_visitor")
         return v
     }
+
+    /// For tests: the replay settings in force (nil: replay off).
+    var replaySettings: ReplaySettings? { queue.sync { replay.settings } }
+
+    /// For tests: true when replay could record now.
+    var replayWanted: Bool { queue.sync { replay.wanted } }
 
     /// For tests: how many events are waiting, the pending batch's included.
     var queuedCount: Int { queue.sync { events.count + ((pending?["events"] as? [[String: Any]])?.count ?? 0) } }
@@ -269,19 +391,25 @@ public final class Analytics: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         sending = true
-        urlSession.dataTask(with: req) { [weak self] _, response, _ in
+        urlSession.dataTask(with: req) { [weak self] data, response, _ in
             guard let self else { return }
             let http = response as? HTTPURLResponse
-            self.queue.async { self.finishLocked(code: http?.statusCode, retryAfter: http) }
+            self.queue.async { self.finishLocked(code: http?.statusCode, retryAfter: http, body: data) }
         }.resume()
     }
 
     /// Handles the pending batch's answer. No answer (offline), 5xx, 429 or 409 (the service is still handling
     /// this batch from an earlier try): the batch stays pending and the next try waits longer. Any other 4xx: the
     /// batch is dropped and reported. Success (also "duplicate": the service already has it): the batch is done
-    /// and the next one goes at once if more are waiting.
-    private func finishLocked(code: Int?, retryAfter http: HTTPURLResponse?) {
+    /// and the next one goes at once if more are waiting. A 2xx answer whose body is a JSON object also carries the
+    /// site's replay settings (`"replay"`; absent means replay is off); an answer without a JSON body changes nothing.
+    private func finishLocked(code: Int?, retryAfter http: HTTPURLResponse?, body: Data?) {
         sending = false
+        if let code, (200..<300).contains(code), let body, !body.isEmpty,
+           let answer = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+            replay.applySettings(answer["replay"])
+            syncReplayTimerLocked()
+        }
         let retry = code.map { $0 >= 500 || $0 == 429 || $0 == 409 } ?? true
         if retry {
             backoff = min(max(backoff * 2, 10), Self.maxBackoff)
@@ -338,6 +466,11 @@ public final class Analytics: @unchecked Sendable {
     private func loadStoreLocked() {
         guard !loadedStore, let url = storeURL else { return }
         loadedStore = true
+        // Opted out: what an earlier run saved is dropped, not sent.
+        if optedOut {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
         guard let data = try? Data(contentsOf: url), let json = try? JSONSerialization.jsonObject(with: data) else {
             return
         }
@@ -372,6 +505,8 @@ public final class Analytics: @unchecked Sendable {
             self.queue.async {
                 self.inBackground = false
                 if self.configured { self.startTimerLocked() }
+                self.replay.setActive(true)
+                self.syncReplayTimerLocked()
             }
         }
         #endif
@@ -386,19 +521,92 @@ public final class Analytics: @unchecked Sendable {
             self.inBackground = true
             self.stopTimerLocked()
             self.saveLocked()
+            self.replay.setActive(false)
+            self.syncReplayTimerLocked()
         }
         ProcessInfo.processInfo.performExpiringActivity(withReason: "Metric Sensei Analytics: send queued events") {
             [weak self] expired in
             guard let self, !expired else { return }
-            let done = DispatchSemaphore(value: 0)
+            // Two things to wait for: the events' batch and replay's last chunk.
+            let done = DispatchGroup()
+            done.enter()
+            done.enter()
             self.queue.async {
                 self.flushLocked(force: true)
-                if self.sending { self.idleWaiters.append { done.signal() } } else { done.signal() }
+                if self.sending { self.idleWaiters.append { done.leave() } } else { done.leave() }
+                self.replay.flush()
+                self.replay.whenIdle { done.leave() }
             }
             _ = done.wait(timeout: .now() + 10)
         }
     }
     #endif
+
+    // MARK: - replay plumbing
+
+    /// Starts replay's one-second timer when replay could record (configured, on screen, consent, settings on, not
+    /// opted out) and the screen can be read here; stops it otherwise, so the SDK costs nothing while replay is off.
+    private func syncReplayTimerLocked() {
+        let want = observesApp && Self.canCaptureScreen && configured && !inBackground && replay.wanted
+        if want && replayTimer == nil {
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            t.schedule(deadline: .now() + 1, repeating: 1)
+            t.setEventHandler { [weak self] in
+                guard let self = self else { return }
+                self.replay.tick()
+                // A 404 or a 300-chunk recording can turn replay off from inside the tick.
+                if !self.replay.wanted { self.syncReplayTimerLocked() }
+            }
+            t.resume()
+            replayTimer = t
+        } else if !want, let t = replayTimer {
+            t.cancel()
+            replayTimer = nil
+        }
+    }
+
+    /// True where the screen can be read for replay (iOS); elsewhere replay never records.
+    private static var canCaptureScreen: Bool {
+        #if canImport(UIKit) && os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Replay's capture: reads the screen on the main thread and hands the snapshot back on `queue`.
+    private func captureScreen(maskText: Bool, done: @escaping (ReplaySnapshot?) -> Void) {
+        #if canImport(UIKit) && os(iOS)
+        DispatchQueue.main.async { [weak self] in
+            let snapshot = ReplayCapture.shared.snapshot(maskText: maskText)
+            self?.queue.async { done(snapshot) }
+        }
+        #else
+        done(nil)
+        #endif
+    }
+
+    /// Replay's network: POSTs a chunk and hands the status and Retry-After (seconds, as milliseconds) back on
+    /// `queue`; nil when there was no answer.
+    private func postReplay(url: URL, body: Data, done: @escaping (ReplayAnswer?) -> Void) {
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        urlSession.dataTask(with: req) { [weak self] _, response, _ in
+            guard let self = self else { return }
+            var answer: ReplayAnswer?
+            if let http = response as? HTTPURLResponse {
+                var wait: Int64?
+                if let s = http.value(forHTTPHeaderField: "Retry-After"),
+                   let seconds = Double(s.trimmingCharacters(in: .whitespaces)), seconds.isFinite, seconds >= 0 {
+                    wait = Int64(min(seconds, 3600) * 1000)
+                }
+                answer = ReplayAnswer(code: http.statusCode, retryAfterMs: wait)
+            }
+            self.queue.async { done(answer) }
+        }.resume()
+    }
 
     /// Reports a failure of this SDK itself to the platform's failures dataset (POST /v1/errors, read by
     /// ms_core.failures.client_report): at most 3 an app run, nothing about the person or their events.

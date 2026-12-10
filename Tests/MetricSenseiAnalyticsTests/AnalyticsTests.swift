@@ -1,20 +1,23 @@
 // Tests for the Analytics SDK. The network is a fake (StubProtocol): each test sets the HTTP status the "service"
-// answers (nil = offline) and reads back the JSON bodies the SDK sent to /v1/app and /v1/errors.
+// answers (nil = offline), optionally the answer's body, and reads back the JSON bodies the SDK sent to /v1/app and
+// /v1/errors.
 
 import XCTest
 @testable import MetricSenseiAnalytics
 
 /// A URLProtocol that answers every request with `StubProtocol.status` (nil: a network error, like being offline)
-/// and records each request's path and JSON body.
+/// and `StubProtocol.answer` as its body (nil: an empty body), and records each request's path and JSON body.
 final class StubProtocol: URLProtocol {
     static let lock = NSLock()
     static var status: Int? = 202
+    static var answer: String?
     static var sent: [(path: String, body: [String: Any])] = []
 
-    /// Clears what was recorded and sets the next answer.
-    static func reset(status: Int?) {
+    /// Clears what was recorded and sets the next answer: its status and, optionally, its body.
+    static func reset(status: Int?, answer: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         self.status = status
+        self.answer = answer
         sent = []
     }
 
@@ -44,11 +47,12 @@ final class StubProtocol: URLProtocol {
         StubProtocol.lock.lock()
         StubProtocol.sent.append((request.url?.path ?? "", body))
         let status = StubProtocol.status
+        let answer = StubProtocol.answer
         StubProtocol.lock.unlock()
         if let status, let url = request.url,
            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) {
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocol(self, didLoad: Data((answer ?? "").utf8))
             client?.urlProtocolDidFinishLoading(self)
         } else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
@@ -74,13 +78,19 @@ final class AnalyticsTests: XCTestCase {
         super.tearDown()
     }
 
-    /// A fresh SDK with its own UserDefaults, queue file and the fake network.
-    func makeSDK(store: URL? = nil) -> Analytics {
+    /// A fresh SDK with its own UserDefaults (or `defaults`, to play a later run of the same app), queue file and
+    /// the fake network.
+    func makeSDK(store: URL? = nil, defaults: UserDefaults? = nil) -> Analytics {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
-        let defaults = UserDefaults(suiteName: "msa-test-\(UUID().uuidString)")!
+        let defaults = defaults ?? newDefaults()
         return Analytics(defaults: defaults, storeURL: store ?? self.store, urlSession: URLSession(configuration: config),
                          observeApp: false)
+    }
+
+    /// An empty UserDefaults of its own.
+    func newDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "msa-test-\(UUID().uuidString)")!
     }
 
     /// Flushes and waits until nothing is on its way.
@@ -295,5 +305,110 @@ final class AnalyticsTests: XCTestCase {
         XCTAssertEqual(body["sid"] as? String, String(repeating: "a", count: 32))
         XCTAssertEqual((body["b"] as? String)?.count, 32)
         XCTAssertEqual(((body["ev"] as? [[String: Any]])?.first?["p"]) as? String, "/Old")
+    }
+
+    /// The "replay" field of each 2xx /v1/app answer becomes the replay settings, kept for the next launch. An
+    /// answer without a body changes nothing; a JSON answer without "replay" turns replay off.
+    func testReplaySettingsComeFromTheEventsAnswer() {
+        let defaults = newDefaults()
+        let a = makeSDK(defaults: defaults)
+        a.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        XCTAssertNil(a.replaySettings, "a first launch has no settings: replay off")
+
+        StubProtocol.reset(status: 202, answer: #"{"ok":true,"replay":{"on":true,"sample":25,"maskText":false}}"#)
+        a.screen("Home")
+        flushAndWait(a)
+        let on = ReplaySettings(on: true, sample: 25, maskText: false)
+        XCTAssertEqual(a.replaySettings, on)
+        XCTAssertEqual(makeSDK(defaults: defaults).replaySettings, on, "kept for the next launch")
+
+        StubProtocol.reset(status: 202)
+        a.screen("Next")
+        flushAndWait(a)
+        XCTAssertEqual(a.replaySettings, on, "an answer without a body changes nothing")
+
+        StubProtocol.reset(status: 503, answer: #"{"replay":{"on":false}}"#)
+        a.screen("Busy")
+        flushAndWait(a)
+        XCTAssertEqual(a.replaySettings, on, "only a 2xx answer counts")
+
+        // The kept batch goes again (a forced flush doesn't wait for the retry delay).
+        StubProtocol.reset(status: 202, answer: #"{"ok":true,"duplicate":true}"#)
+        flushAndWait(a)
+        XCTAssertNil(a.replaySettings, "a JSON answer without replay means off")
+        XCTAssertNil(defaults.object(forKey: UserDefaultsReplayPrefs.settingsKey))
+    }
+
+    /// Replay waits for the app's consent, which is kept between runs; withdrawing it stops replay at once.
+    func testReplayNeedsConsentWhichIsKept() {
+        let defaults = newDefaults()
+        let a = makeSDK(defaults: defaults)
+        a.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        StubProtocol.reset(status: 202, answer: #"{"ok":true,"replay":{"on":true,"sample":100,"maskText":true}}"#)
+        a.screen("Home")
+        flushAndWait(a)
+        XCTAssertFalse(a.replayWanted, "no consent yet")
+        a.setReplayConsent(true)
+        XCTAssertTrue(a.replayWanted)
+
+        let later = makeSDK(defaults: defaults)
+        later.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        XCTAssertTrue(later.replayWanted, "consent and settings are kept for the next launch")
+        later.setReplayConsent(false)
+        XCTAssertFalse(later.replayWanted)
+        let third = makeSDK(defaults: defaults)
+        third.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        XCTAssertFalse(third.replayWanted, "withdrawn consent is kept too")
+    }
+
+    /// Opting out drops the waiting events and their file, ignores new ones, stops replay and is kept between runs;
+    /// the visitor ID stays. Opting in again tracks again.
+    func testOptOutDropsEverythingIsKeptAndKeepsTheVisitorId() {
+        let defaults = newDefaults()
+        StubProtocol.reset(status: nil)
+        let a = makeSDK(defaults: defaults)
+        a.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        a.screen("Home")
+        flushAndWait(a)
+        XCTAssertEqual(a.queuedCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.path))
+        let visitor = a.visitorId
+
+        a.setReplayConsent(true)
+        a.optOut()
+        XCTAssertTrue(a.isOptedOut)
+        XCTAssertEqual(a.queuedCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.path))
+        XCTAssertFalse(a.replayWanted)
+        a.screen("Hidden")
+        a.track("Hidden")
+        XCTAssertEqual(a.queuedCount, 0)
+        XCTAssertEqual(a.visitorId, visitor, "opting out keeps the visitor ID; reset() forgets it")
+
+        let later = makeSDK(defaults: defaults)
+        XCTAssertTrue(later.isOptedOut, "kept between runs")
+        later.configure(siteId: "MS-TEST0001", host: "https://example.test")
+        later.screen("Still hidden")
+        XCTAssertEqual(later.queuedCount, 0)
+
+        later.optIn()
+        XCTAssertFalse(later.isOptedOut)
+        later.screen("Back")
+        XCTAssertEqual(later.queuedCount, 1)
+        StubProtocol.reset(status: 202)
+        flushAndWait(later)
+        let batches = StubProtocol.bodies("/v1/app")
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(((batches.first?["ev"] as? [[String: Any]])?.first?["p"]) as? String, "/Back")
+        XCTAssertFalse(makeSDK(defaults: defaults).isOptedOut)
+    }
+
+    /// reset() forgets the visitor ID.
+    func testResetForgetsTheVisitorId() {
+        let a = makeSDK()
+        let first = a.visitorId
+        a.reset()
+        XCTAssertEqual(a.queuedCount, 0)
+        XCTAssertNotEqual(a.visitorId, first)
     }
 }
