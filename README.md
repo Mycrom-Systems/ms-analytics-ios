@@ -1,6 +1,7 @@
 # Metric Sensei Analytics for iOS
 
-Screens, events, sessions and revenue from an iOS app into Metric Sensei Analytics.
+Screens, events, sessions and revenue from an iOS app into Metric Sensei Analytics, plus session replay (a
+wireframe of the screen, never pixels) when the site has it on and the person agreed.
 
 ## Install (Swift Package Manager)
 In Xcode: File > Add Package Dependencies > `https://github.com/Mycrom-Systems/ms-analytics-ios`.
@@ -18,6 +19,16 @@ Analytics.shared.screen("Home")
 Analytics.shared.track("Purchase", props: ["plan": "pro"], revenue: 49.9, currency: "USD")
 ```
 
+Other calls:
+- `Analytics.shared.reset()`: forget the visitor ID and end the session (call it when someone signs out).
+- `Analytics.shared.flush()`: send now (also done by itself when the app goes to the background).
+- `Analytics.shared.optOut()` / `Analytics.shared.optIn()`: the person's opt-out, kept between app runs. While
+  opted out nothing is tracked or recorded; opting out drops waiting events (and their file) and unsent replay
+  data. It keeps the visitor ID (`reset()` forgets it). `Analytics.shared.isOptedOut` tells you the current state.
+- `Analytics.shared.visitorId`: the random visitor ID. Show it in the app's privacy screen or send it with a
+  privacy request (access or erasure): it is how this person's data and recordings are found.
+- `Analytics.shared.setReplayConsent(_:)` and `Analytics.unmask(_:)`: session replay, below.
+
 Delivery: events are sent in batches every 10 seconds, sooner once 20 are waiting, and automatically when the app
 goes to the background (`flush()` sends at once if you want to). When the phone is offline or the service is busy,
 events wait (up to 1,000, in a file in the app's caches folder so they survive the app closing; iOS may clear that
@@ -26,7 +37,8 @@ Every try of a batch is the same batch (its batch ID and each event's ID stay th
 once even when an earlier try's answer was lost. Events more than a day old are dropped.
 
 Privacy: no advertising ID, device ID or personal data is read. The visitor ID is random and kept in the app's
-UserDefaults; `reset()` forgets it (e.g. on sign-out). The package includes its privacy manifest
+UserDefaults, next to the opt-out flag and replay's settings and consent flag; `reset()` forgets the visitor ID
+(e.g. on sign-out). The package includes its privacy manifest
 (`PrivacyInfo.xcprivacy`: no tracking; product interaction, purchase history and diagnostics, not linked to the
 person; UserDefaults reason CA92.1), which Xcode adds to your app's privacy report.
 
@@ -34,11 +46,77 @@ If the SDK itself fails (the service refuses a batch), it sends Metric Sensei a 
 can fix it: at most 3 an app run, with the SDK version, the step, the error and the OS version. Never the visitor
 ID, events or anything about the person; being offline is never reported.
 
+## Session replay
+Replay shows what happened on screen as a wireframe: each visible box, its colours, image placeholders, text where
+allowed, taps and screen names. No screenshots and no pixels are ever taken.
+
+It records only when all of these hold:
+1. The app called `Analytics.shared.setReplayConsent(true)` (in this run or an earlier one; the choice is kept).
+   Ask the person first. `setReplayConsent(false)` stops recording at once and drops what was not sent.
+2. The site's Session replay setting is on in Metric Sensei (it reaches the app in the answer to the app's events;
+   a first launch records nothing until that answer arrives).
+3. The session falls in the site's sample percentage.
+4. The person has not opted out.
+
+Name screens for recordings with `Analytics.shared.screen(...)`; frames are filed under the latest name.
+
+```swift
+Analytics.shared.setReplayConsent(true)   // after the person agreed, e.g. in your consent screen
+Analytics.unmask(headlineLabel)           // static text you are happy to show in recordings
+```
+
+### Privacy and masking
+- All text is masked by default: a label is sent as a box, with no characters and no length. Unmask static labels
+  with `Analytics.unmask(view)` (it covers the view and everything inside it), or give the view an
+  `accessibilityIdentifier` starting `ms-unmask` (also in Interface Builder). `unmask` sets the identifier when
+  the view has none; a view with its own identifier keeps it. When the site's "mask all text" setting is on, no
+  text is sent even for unmasked views.
+- Text fields and editable text views (`UITextField`, `UITextView`, a `UISearchBar`'s field, SwiftUI's
+  `TextField`) are always an empty "input" box, even when unmasked; secure entry fields are "secure" boxes. They
+  can never be unmasked.
+- Images are placeholder boxes. Web views, maps, camera previews, video, GPU views, system sheets (payment, share)
+  and the on-screen keyboard are plain grey boxes.
+- SwiftUI: SwiftUI draws its views through private layers that can't be read cheaply, so a SwiftUI screen (any
+  `UIHostingController` area) is one grey box. UIKit views inside it (a `TextField`, a `UIViewRepresentable`, a map)
+  are still shown on top with their own kinds. Reading SwiftUI's accessibility tree instead would make SwiftUI
+  build it once a second, which costs too much; screen names and taps are still recorded.
+- Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
+  delays or cancels a touch. No method swizzling. The screen is read on the main thread at most once a second, and
+  a capture looks at no more than 5,000 views (400 nodes a frame, 200 characters a text).
+- Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
+  settings and the consent flag are kept (UserDefaults).
+- `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
+
+### What to declare in the App Store privacy label
+- **Usage Data > Product Interaction** (screens, events, taps and replay wireframes). Purpose: Analytics. Not used
+  for tracking. Not linked to the person unless your app links the visitor ID to an account. The SDK's privacy
+  manifest already declares this.
+- **Purchases > Purchase History** if you send revenue, and **Diagnostics > Other Diagnostic Data** (the SDK's own
+  failure reports), both in the manifest too.
+- If you unmask text that shows personal data (a name, an email address), declare that data type too, or leave
+  that text masked.
+- The SDK reads no advertising ID, no device ID of the system and no location.
+
+Replay chunks are sent every 10 seconds or at 30 frames (at most one frame a second, only when the screen changed),
+and when the app goes to the background; each is at most 256 KB. A chunk that fails (offline, 408, 429, 5xx) is
+tried once more after 10 seconds (or the `Retry-After`, at most an hour), then dropped. A "stop" answer (410) ends
+recording for the session; a "not found" answer (404) ends it for this app run. A recording stops after 300 chunks.
+
 iOS 15+ / macOS 12+ (current Xcode builds nothing older). Apps that still target iOS 14 can stay on 1.3.x. MIT
 license.
 
 ## Developing
-`swift build && swift test` (on a Mac; the tests use a fake network). The version is the `"sv"` string in
-`Analytics.swift` (written twice: batches and failure reports). Raise it with any change; ms-core's
-`scripts/publish-packages.py` tags `v<version>` after the next prod release, and ms-analytics'
-`tests/test_app_sdk_contract.py` checks every field sent here against what `/v1/app` reads.
+`swift build && swift test` (on a Mac; the tests use a fake network, a fake clock and a fake screen capture).
+`Replay.swift` is replay's logic in plain Foundation, so its tests run on macOS; `ReplayCapture.swift` reads the
+screen and only builds for iOS (check it with `swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)"
+--triple arm64-apple-ios15.0`). The replay tests match the React Native SDK's case for case, and
+`Tests/MetricSenseiAnalyticsTests/Resources/hash_vectors.json` is a copy of the platform's sampling vectors
+(ms-analytics `tests/data/app_sdk/hash_vectors.json`): copy it again when that file changes.
+
+## Releasing
+The version is the `"sv"` string, written three times that must agree: `Analytics.swift` (batches and failure
+reports) and `Replay.swift` (replay chunks); ms-core's `scripts/check-packages.py` reads them and complains when they
+differ. Raise it with any change; ms-core's `scripts/publish-packages.py` builds and tests the package and tags
+`v<version>` after the next prod release. ms-analytics' `tests/test_app_sdk_contract.py` checks every field sent
+here (each `"key":` in a dictionary literal under `Sources/`) against what `/v1/app` and `/v1/app/replay` read: a
+copy kept on the phone is built by subscript or its line ends with `// not sent`.
