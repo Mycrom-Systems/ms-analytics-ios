@@ -530,7 +530,7 @@ final class ReplayController {
         if rec.seq >= Self.maxSeq { stoppedSessions.insert(rec.sid) }
         let body: [String: Any] = [
             "wv": 1, "site": site, "app": app, "sid": rec.sid, "vid": rec.vid, "tab": tab, "seq": seq, "st": rec.st,
-            "os": deps.os, "lib": "ios", "sv": "1.4.0", "sw": screenW, "sh": screenH,
+            "os": deps.os, "lib": "ios", "sv": "1.4.1", "sw": screenW, "sh": screenH,
             "frames": chunk.frames, "taps": chunk.taps,
         ]
         guard JSONSerialization.isValidJSONObject(body), let data = try? JSONSerialization.data(withJSONObject: body),

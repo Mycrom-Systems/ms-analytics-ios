@@ -1,0 +1,37 @@
+# Builds and unit-tests the SDK, and compiles it for iPhone, on a macOS runner (Swift needs one). The repository is
+# public, so GitHub's standard runners are free. To keep it cheap it runs only when Swift code, package files or this
+# workflow change, a newer push cancels the run before it, and it stops after 20 minutes. The platform's release reads
+# this workflow's result on main before it tags the SDK's version.
+name: test
+
+on:
+  push:
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Package.swift"
+      - ".github/workflows/test.yml"
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Tests/**"
+      - "Package.swift"
+      - ".github/workflows/test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build
+      - run: swift test
+      # ReplayCapture.swift builds only for iOS: compile it for an iPhone too.
+      - run: swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0 --scratch-path "$RUNNER_TEMP/ios-build"

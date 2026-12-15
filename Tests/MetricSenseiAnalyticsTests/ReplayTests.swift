@@ -153,7 +153,7 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((body["st"] as? NSNumber)?.int64Value, 1_700_000_000_000)
         XCTAssertEqual(body["os"] as? String, "iOS")
         XCTAssertEqual(body["lib"] as? String, "ios")
-        XCTAssertEqual(body["sv"] as? String, "1.4.0")
+        XCTAssertEqual(body["sv"] as? String, "1.4.1")
         XCTAssertEqual(body["sw"] as? Double, 390)
         XCTAssertEqual(body["sh"] as? Double, 844)
         let f = frames(body)
