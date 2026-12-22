@@ -23,7 +23,7 @@
 // error and the iOS version. Never the visitor ID, events or anything about the person. Being offline isn't a
 // failure and is never reported.
 //
-// Session replay (1.4.0): a wireframe of the screen (boxes, colours, image placeholders, text only where the app
+// Session replay: a wireframe of the screen (boxes, colours, image placeholders, text only where the app
 // unmasked it), screen names and taps, never pixels. It records only when the app called setReplayConsent(true)
 // (now or in an earlier run), the site's replay setting is on (it arrives in the "replay" field of the answer to
 // each batch) and the session is in the site's sample. The logic is in Replay.swift, the screen reading in
@@ -147,9 +147,9 @@ public final class Analytics: @unchecked Sendable {
             // Keyboard and tap watching live on the main thread; taps go to the replay controller on `queue`.
             DispatchQueue.main.async { [weak self] in
                 _ = ReplayCapture.shared // starts watching the keyboard
-                ReplayCapture.onTap = { x, y in
+                ReplayCapture.onTap = { x, y, at, screen in
                     guard let self = self else { return }
-                    self.queue.async { self.replay.addTap(x: x, y: y) }
+                    self.queue.async { self.replay.addTap(x: x, y: y, at: at, screen: screen) }
                 }
             }
         }
@@ -251,6 +251,18 @@ public final class Analytics: @unchecked Sendable {
             ReplayCapture.markUnmasked(view)
         } else {
             DispatchQueue.main.async { ReplayCapture.markUnmasked(view) }
+        }
+    }
+
+    /// Hides `view` and everything inside it in session replay: one grey box, nothing in it is read and no tap on it
+    /// is recorded. For PIN pads, card and health details, and screens where a choice itself is personal. It wins
+    /// over `unmask`. An accessibilityIdentifier starting "ms-private" does the same (e.g. in Interface Builder); a
+    /// view with an identifier of its own keeps it. Call it before the view is shown.
+    public static func markPrivate(_ view: UIView) {
+        if Thread.isMainThread {
+            ReplayCapture.markPrivate(view)
+        } else {
+            DispatchQueue.main.async { ReplayCapture.markPrivate(view) }
         }
     }
     #endif
@@ -377,7 +389,7 @@ public final class Analytics: @unchecked Sendable {
         }
         let body: [String: Any] = [
             "v": 1, "site": siteId, "app": appId, "b": b, "sid": sid, "vid": vid, "ev": ev,
-            "os": "iOS", "lang": Locale.preferredLanguages.first ?? "", "sv": "1.4.1",
+            "os": "iOS", "lang": Locale.preferredLanguages.first ?? "", "sv": "1.5.0",
         ]
         guard JSONSerialization.isValidJSONObject(body), let data = try? JSONSerialization.data(withJSONObject: body)
         else {
@@ -615,7 +627,7 @@ public final class Analytics: @unchecked Sendable {
         reportsLeft -= 1
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let body: [String: Any] = [
-            "v": 1, "src": "ios", "sv": "1.4.1", "where": step, "name": name, "msg": message, "site": siteId,
+            "v": 1, "src": "ios", "sv": "1.5.0", "where": step, "name": name, "msg": message, "site": siteId,
             "os": "iOS \(v.majorVersion).\(v.minorVersion)",
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
