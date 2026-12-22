@@ -46,5 +46,5 @@ jobs:
           while read -r os id; do
             echo "iOS $os"
             xcodebuild test -scheme MetricSenseiAnalytics -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd" < /dev/null \
-              | grep -E "error:|failed|Executed|TEST"
+              | grep -E "error:|failed|Executed|TEST|MEASURED"
           done < "$RUNNER_TEMP/phones"

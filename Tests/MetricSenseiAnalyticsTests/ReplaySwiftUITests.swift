@@ -1,0 +1,236 @@
+// Tests for the outlines of SwiftUI screens (ReplaySwiftUI.swift) on real SwiftUI views: that no word leaves the phone
+// unless the app wrote it for replay, that typed text never shows in any way, and which taps are kept. iOS only: they
+// run in an iPhone simulator (README, Developing), on every iOS version the runner has.
+
+#if canImport(UIKit) && os(iOS)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import MetricSenseiAnalytics
+
+/// Three fields holding `value`, all under one heading.
+private struct Fields: View {
+    @State var value: String
+    var body: some View {
+        VStack {
+            TextField("Card number", text: $value).frame(height: 40)
+            SecureField("Code", text: $value).frame(height: 40)
+            TextEditor(text: $value).frame(height: 80)
+        }.padding()
+    }
+}
+
+/// A PIN pad; `filled` keys have a round background, others are only a digit.
+private struct Pad: View {
+    var filled: Bool
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(0..<4) { row in
+                HStack(spacing: 10) {
+                    ForEach(1..<4) { column in
+                        Button {} label: {
+                            Text(row == 3 ? (column == 2 ? "0" : " ") : "\(row * 3 + column)").font(.title)
+                                .frame(width: 70, height: 70)
+                                .background(Circle().fill(Color.gray.opacity(filled ? 0.2 : 0)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+final class ReplaySwiftUITests: XCTestCase {
+    private var window: UIWindow!
+
+    override func setUp() {
+        super.setUp()
+        // These tests aren't about time (a simulator's first walk is slow).
+        ReplayCapture.outlineClock = { 0 }
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.backgroundColor = .white
+    }
+
+    override func tearDown() {
+        ReplayCapture.outlineClock = CACurrentMediaTime
+        window.isHidden = true
+        window = nil
+        super.tearDown()
+    }
+
+    /// Shows `view` on the whole window and returns what replay reads.
+    @discardableResult
+    private func read<V: View>(_ view: V, maskText: Bool = false) -> ReplaySnapshot {
+        window.rootViewController = UIHostingController(rootView: view)
+        window.isHidden = false
+        window.layoutIfNeeded()
+        settle()
+        return again(maskText: maskText)
+    }
+
+    /// Lets SwiftUI draw.
+    private func settle() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        CATransaction.flush()
+    }
+
+    /// What replay reads of the screen already shown.
+    private func again(maskText: Bool = false, outlines: Bool = true) -> ReplaySnapshot {
+        ReplayCapture.shared.read(window: window, maskText: maskText, outlines: outlines)
+    }
+
+    /// The nodes of the screen's one outline.
+    private func inside(_ screen: ReplaySnapshot) -> [ReplayNode] { screen.outlines.first?.nodes ?? [] }
+
+    /// True when a tap in the middle of `n` would be kept.
+    private func keepsTap(_ screen: ReplaySnapshot, _ n: ReplayNode) -> Bool {
+        ReplayPrivacy.tapAllowed(screen, x: n.x + n.w / 2, y: n.y + n.h / 2)
+    }
+
+    /// The first view of type `T` in the window.
+    private func find<T: UIView>(_ type: T.Type, in view: UIView? = nil) -> T? {
+        let view: UIView = view ?? window
+        if let found = view as? T { return found }
+        for sub in view.subviews { if let found = find(type, in: sub) { return found } }
+        return nil
+    }
+
+    func testTextsAndButtonsAreBarsWithoutWords() {
+        let screen = read(VStack(alignment: .leading, spacing: 20) {
+            Text("Jane Doe")
+            Text("Hello \(Text("Jane").bold())").foregroundColor(.red)
+            Button("Call Jane") {}.buttonStyle(.borderedProminent)
+        })
+        XCTAssertEqual(screen.outlines.count, 1)
+        let nodes = inside(screen)
+        XCTAssertEqual(nodes.filter { $0.kind == .text }.count, 3, "\(nodes)")
+        XCTAssertTrue(nodes.contains { $0.kind == .box && $0.bg != nil })
+        XCTAssertTrue(nodes.allSatisfy { $0.tx == nil })
+        for bar in nodes where bar.kind == .text {
+            XCTAssertEqual(bar.w.truncatingRemainder(dividingBy: 16), 0)
+            XCTAssertTrue(keepsTap(screen, bar))
+        }
+    }
+
+    func testWordsShowOnlyWhereTheAppWroteThemAndNeverWhenTheSiteHidesText() {
+        let view = VStack(spacing: 40) { Text("Your basket").msUnmask("Your basket"); Text("Jane Doe") }
+        XCTAssertEqual(inside(read(view)).filter { $0.kind == .text }.map { $0.tx }, [nil, "Your basket"])
+        let hidden = again(maskText: true)
+        XCTAssertEqual(inside(hidden).filter { $0.kind == .text }.count, 2)
+        XCTAssertTrue(hidden.nodes.allSatisfy { $0.tx == nil })
+    }
+
+    func testAFieldLooksTheSameEmptyAndFullAndWithTheCaretAndASelectionInIt() {
+        let empty = inside(read(Fields(value: "").msUnmask("Card")))
+        let full = inside(read(Fields(value: "4111 1111")))
+        let kinds: [ReplayNodeKind] = [.input, .secure, .input]
+        XCTAssertEqual(empty.filter { $0.kind != .box && $0.kind != .text }.map { $0.kind }, kinds)
+        XCTAssertEqual(full.filter { $0.kind != .box }.map { $0.kind }, kinds, "\(full)")
+        XCTAssertEqual(empty.filter { $0.kind == .input || $0.kind == .secure }, full.filter { $0.kind != .box })
+        window.makeKeyAndVisible()
+        let editor = find(UITextView.self)
+        editor?.becomeFirstResponder()
+        editor?.selectedRange = NSRange(location: 1, length: 4)
+        settle()
+        let selected = inside(again())
+        XCTAssertFalse(selected.contains { $0.kind == .text || $0.kind == .image }, "\(selected)")
+        editor?.resignFirstResponder()
+    }
+
+    func testAPrivatePlaceIsOneGreyBoxAndKeepsNoTap() {
+        let screen = read(VStack(spacing: 60) {
+            VStack {
+                Text("Diagnosis").msUnmask("Diagnosis")
+                TextField("Notes", text: .constant("x"))
+                Button("Yes") {}.buttonStyle(.borderedProminent)
+            }.frame(width: 300, height: 200).msPrivate()
+            Text("Next")
+        })
+        let nodes = inside(screen)
+        XCTAssertEqual(nodes.filter { $0.kind != .box }.map { $0.kind }, [.text, .grey], "\(nodes)")
+        let grey = nodes.last!
+        XCTAssertEqual([grey.w, grey.h], [300, 200])
+        XCTAssertFalse(keepsTap(screen, grey))
+        XCTAssertTrue(keepsTap(screen, nodes.first { $0.kind == .text }!))
+        XCTAssertTrue(nodes.allSatisfy { $0.tx == nil })
+    }
+
+    func testAPrivateSheetOverARecordedScreenIsGreyFromTheFirstTap() {
+        read(Text("Recorded"))
+        let sheet = UIHostingController(rootView: Pad(filled: true).msPrivate())
+        window.rootViewController?.present(sheet, animated: false)
+        settle()
+        let screen = again()
+        XCTAssertTrue(screen.nodes.contains { $0.kind == .grey })
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 450))
+        window.rootViewController?.dismiss(animated: false)
+    }
+
+    func testPinPadsKeepNoTapWithOrWithoutKeyShapesOrDrawnOnACanvas() {
+        for filled in [true, false] {
+            let screen = read(Pad(filled: filled))
+            let keys = inside(screen).filter { $0.kind == .text }
+            XCTAssertGreaterThanOrEqual(keys.count, 10)
+            XCTAssertFalse(keys.contains { keepsTap(screen, $0) }, "filled \(filled)")
+        }
+        let canvas = read(Canvas { context, size in
+            for i in 0..<9 {
+                context.draw(Text("\(i + 1)"), at: CGPoint(x: 50 + i % 3 * 90, y: 50 + i / 3 * 90))
+            }
+        }.frame(width: 280, height: 280).background(Color.yellow))
+        for y in stride(from: 300.0, through: 540, by: 40) {
+            XCTAssertFalse(ReplayPrivacy.tapAllowed(canvas, x: 195, y: y), "\(canvas.outlines)")
+        }
+    }
+
+    func testASwitchLooksTheSameOnAndOff() {
+        /// The outline of a switch that is `on`.
+        func shown(_ on: Bool) -> [ReplayNode] { inside(read(Toggle("I smoke", isOn: .constant(on)).padding())) }
+        XCTAssertEqual(shown(true), shown(false))
+        XCTAssertTrue(shown(true).contains { $0.kind == .box })
+    }
+
+    func testAListShowsItsRowsAlsoWithLargeTextAndRightToLeft() {
+        let list = NavigationView {
+            List(0..<200) { i in HStack { Text("Row \(i)"); Spacer(); Text("$\(i)") } }.navigationTitle("Orders")
+        }.navigationViewStyle(.stack)
+        let plain = read(list)
+        let bars = inside(plain).filter { $0.kind == .text }.count
+        XCTAssertGreaterThan(bars, 15)
+        XCTAssertLessThan(bars, 80)
+        let large = read(list.environment(\.sizeCategory, .accessibilityExtraLarge)
+            .environment(\.layoutDirection, .rightToLeft))
+        XCTAssertGreaterThan(inside(large).filter { $0.kind == .text }.count, 5)
+        XCTAssertTrue((plain.nodes + large.nodes).allSatisfy { $0.tx == nil })
+    }
+
+    func testTheAreaStaysGreyWhenOutlinesAreOffTooBigOrTooSlow() {
+        read(VStack { Text("Hello").msUnmask("Hello"); TextField("Name", text: .constant("Jane")) })
+        XCTAssertEqual(again(outlines: false).nodes.filter { $0.kind != .box }.map { $0.kind }, [.grey, .input])
+        var now = 0.0
+        ReplayCapture.outlineClock = { now += 0.01; return now }
+        let slow = again()
+        XCTAssertEqual(slow.nodes.filter { $0.kind != .box }.map { $0.kind }, [.grey, .input])
+        XCTAssertTrue(slow.outlines.isEmpty && slow.whole)
+        ReplayCapture.outlineClock = { 0 }
+        let big = read(VStack(spacing: 0) {
+            ForEach(0..<30) { _ in HStack(spacing: 0) { ForEach(0..<20) { i in Text("\(i)").font(.system(size: 8)) } } }
+        })
+        XCTAssertTrue(big.outlines.isEmpty)
+        XCTAssertEqual(big.nodes.last?.kind, .grey)
+    }
+
+    func testTimeOfAnOutline() {
+        read(List(0..<200) { i in HStack { Image(systemName: "person"); Text("Row \(i)"); Spacer(); Text("$\(i)") } })
+        var times: [Double] = []
+        for _ in 0..<200 {
+            let start = CACurrentMediaTime()
+            _ = again()
+            times.append((CACurrentMediaTime() - start) * 1000)
+        }
+        times.sort()
+        let system = UIDevice.current.systemVersion
+        print("MEASURED iOS \(system): middle \(times[100]) ms, 95% \(times[190]) ms, \(again().nodes.count) nodes")
+    }
+}
+#endif

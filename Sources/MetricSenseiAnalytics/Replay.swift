@@ -13,7 +13,8 @@ import Foundation
 
 // MARK: - Settings and sampling
 
-/// The replay settings a /v1/app answer carries: `"replay": {"on": bool, "sample": 0-100, "maskText": bool}`.
+/// The replay settings a /v1/app answer carries:
+/// `"replay": {"on": bool, "sample": 0-100, "maskText": bool, "outlines": bool}`.
 /// An answer without the field means replay is off.
 struct ReplaySettings: Equatable {
     /// True when the site records sessions.
@@ -22,6 +23,8 @@ struct ReplaySettings: Equatable {
     var sample: Double
     /// True when the site wants all text masked, even text the app unmasked.
     var maskText: Bool
+    /// True when SwiftUI areas are recorded as outlines instead of one grey box. Off unless the answer says so.
+    var outlines = false
 
     /// Reads the `replay` field of a /v1/app answer. Returns nil (replay off) when it is absent or not an object.
     /// A sample outside 0-100 is clamped and a missing or wrong one counts as 0; a missing or wrong maskText counts
@@ -39,7 +42,8 @@ struct ReplaySettings: Equatable {
         return ReplaySettings(
             on: (object["on"] as? Bool) == true,
             sample: sample,
-            maskText: (object["maskText"] as? Bool) ?? true
+            maskText: (object["maskText"] as? Bool) ?? true,
+            outlines: (object["outlines"] as? Bool) == true
         )
     }
 }
@@ -83,6 +87,17 @@ enum ReplayNodeKind: String {
     case secure
     /// Something that can't be read or may be private: web view, map, video, camera, keyboard, SwiftUI content.
     case grey
+}
+
+/// A SwiftUI area shown as an outline: its place, what the outline shows in it, and where something is drawn that the
+/// outline can't tell (a big picture, a canvas), so what a tap there means isn't known.
+struct ReplayOutline {
+    /// The area.
+    var area: ReplayNode
+    /// The outline's nodes.
+    var nodes: [ReplayNode]
+    /// Places where no tap may be kept.
+    var unknown: [ReplayNode]
 }
 
 /// One wireframe node: a rectangle in absolute screen points, back to front, with optional colours, corner radius,
@@ -131,6 +146,8 @@ struct ReplaySnapshot {
     var height: Double
     /// False when a limit cut the walk short: a keypad or a private area may be missing, so no tap may be judged by it.
     var whole: Bool = true
+    /// The SwiftUI areas in `nodes` that are outlines instead of one grey box.
+    var outlines: [ReplayOutline] = []
 }
 
 /// What /v1/app/replay answered: the HTTP status and the Retry-After wait in milliseconds, when it gave one.
@@ -184,6 +201,7 @@ final class UserDefaultsReplayPrefs: ReplayPrefs {
         saved["on"] = s.on
         saved["sample"] = s.sample
         saved["maskText"] = s.maskText
+        saved["outlines"] = s.outlines
         defaults.set(saved, forKey: Self.settingsKey)
     }
 
@@ -211,7 +229,7 @@ struct ReplayDependencies {
     /// Captures the screen (on the main thread, in the app) and calls `done` back on the controller's queue with
     /// the snapshot, or nil when there is nothing to capture (the app is not on screen). `maskText` true means the
     /// capture must read no text at all.
-    var capture: (_ maskText: Bool, _ done: @escaping (ReplaySnapshot?) -> Void) -> Void
+    var capture: (_ maskText: Bool, _ outlines: Bool, _ done: @escaping (ReplaySnapshot?) -> Void) -> Void
     /// POSTs a JSON body and calls `done` back on the controller's queue with the answer, or nil when there was
     /// none (offline, timeout).
     var send: (_ url: URL, _ body: Data, _ done: @escaping (ReplayAnswer?) -> Void) -> Void
@@ -423,8 +441,7 @@ final class ReplayController {
     /// moment. Kept only while a chunk is being recorded and only when it can't give away what was typed: a tap on
     /// anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
     func addTap(x: Double, y: Double, at: Int64, screen: ReplaySnapshot) {
-        guard screen.whole, ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x: x, y: y)
-        else { return }
+        guard ReplayPrivacy.tapAllowed(screen, x: x, y: y) else { return }
         guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
         guard self.open === open, open.taps.count < Self.maxTaps else { return }
@@ -492,7 +509,7 @@ final class ReplayController {
         let gen = generation
         lastCapture = deps.clock()
         capturing = true
-        deps.capture(s.maskText) { [weak self] snapshot in
+        deps.capture(s.maskText, s.outlines) { [weak self] snapshot in
             guard let self = self else { return }
             self.capturing = false
             self.addSnapshot(snapshot, generation: gen)
@@ -508,7 +525,9 @@ final class ReplayController {
         if lastScreen == screenName && lastNodes == nodes { return }
         lastScreen = screenName
         lastNodes = nodes
-        let frame: [String: Any] = ["at": deps.clock(), "s": screenName, "n": nodes.map { $0.json }]
+        var frame: [String: Any] = ["at": deps.clock(), "s": screenName, "n": nodes.map { $0.json }]
+        // Marks a frame with outlines, so the server can make it grey when the site has turned them off since.
+        if !snapshot.outlines.isEmpty { frame["ol"] = 1 }
         guard let encoded = try? JSONSerialization.data(withJSONObject: frame) else { return }
         let bytes = encoded.count + 1
         let room = Self.maxBody - Self.headerRoom
@@ -538,7 +557,7 @@ final class ReplayController {
         if rec.seq >= Self.maxSeq { stoppedSessions.insert(rec.sid) }
         let body: [String: Any] = [
             "wv": 1, "site": site, "app": app, "sid": rec.sid, "vid": rec.vid, "tab": tab, "seq": seq, "st": rec.st,
-            "os": deps.os, "lib": "ios", "sv": "1.5.0", "sw": screenW, "sh": screenH,
+            "os": deps.os, "lib": "ios", "sv": "1.6.0", "sw": screenW, "sh": screenH,
             "frames": chunk.frames, "taps": chunk.taps,
         ]
         guard JSONSerialization.isValidJSONObject(body), let data = try? JSONSerialization.data(withJSONObject: body),

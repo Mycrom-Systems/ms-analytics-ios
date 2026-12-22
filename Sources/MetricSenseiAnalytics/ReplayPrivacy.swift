@@ -71,11 +71,27 @@ enum ReplayPrivacy {
         }
     }
 
+    /// True when a tap at (x, y) may be kept, given `screen` as it was when the finger went down. False when it was
+    /// cut short, on anything grey, and in an outlined area where the tap meets nothing the outline shows or something
+    /// it can't tell: what is drawn there could be a keypad.
+    static func tapAllowed(_ screen: ReplaySnapshot, x: Double, y: Double) -> Bool {
+        guard screen.whole, tapAllowed(hideKeypads(screen.nodes), x: x, y: y) else { return false }
+        return screen.outlines.allSatisfy { o in
+            !covers(o.area, x, y)
+                || (o.nodes.contains { covers($0, x, y) } && !o.unknown.contains { covers($0, x, y) })
+        }
+    }
+
+    /// True when (x, y) is on `n`.
+    private static func covers(_ n: ReplayNode, _ x: Double, _ y: Double) -> Bool {
+        x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h
+    }
+
     /// True when a tap at (x, y) may be kept, given the screen as it was when the finger went down (`nodes`, after
     /// `hideKeypads`). False on anything grey: a keypad, a private area, a web view, a map or anything else that
     /// can't be read.
     static func tapAllowed(_ nodes: [ReplayNode], x: Double, y: Double) -> Bool {
-        !nodes.contains { $0.kind == .grey && x >= $0.x && x <= $0.x + $0.w && y >= $0.y && y <= $0.y + $0.h }
+        !nodes.contains { $0.kind == .grey && covers($0, x, y) }
     }
 
     /// `v` rounded to one decimal place.

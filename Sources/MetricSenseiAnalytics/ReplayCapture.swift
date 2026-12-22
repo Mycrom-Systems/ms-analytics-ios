@@ -12,11 +12,10 @@
 //   - WKWebView, maps, video and camera layers, GPU views and remote views (system sheets) are "grey".
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
 //   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
-//   - SwiftUI: a hosting view draws its content through private layers that can't be read cheaply, so the whole
-//     SwiftUI area is one grey box. Reading SwiftUI's accessibility tree instead would make SwiftUI build that tree
-//     on every capture (once a second), which is not cheap, so it isn't done. UIKit views inside SwiftUI (a
-//     TextField's UITextField, a UIViewRepresentable, a map, a web view) are still walked and drawn on top with
-//     their own kinds.
+//   - SwiftUI: a hosting view's area is one grey box, with the UIKit views inside it (a TextField's UITextField, a
+//     map, a web view) drawn on top with their own kinds. When the site turned on outlines for the app,
+//     ReplayOutline.swift shows where its texts, pictures and boxes are instead. SwiftUI's accessibility tree is
+//     never read: that would make SwiftUI build it on every capture (once a second), which is not cheap.
 //   - When the walk is stopped by its limit on views, the whole window is grey: what wasn't looked at may be private.
 // Taps are watched by a gesture recognizer on the key window that never recognizes anything: it can't take a touch
 // from the app or block another gesture. No method swizzling. The screen is read when the finger goes down, before
@@ -55,7 +54,7 @@ final class ReplayCapture: NSObject {
         "SCNView", "ARSCNView", "ARView", "SKView", "AVPlayerView", "_UIRemoteView", "PKPaymentAuthorizationView",
     ]
     /// Layer class names that mean video, camera or GPU drawing: grey boxes.
-    private static let greyLayers: Set<String> = [
+    static let greyLayers: Set<String> = [
         "AVPlayerLayer", "AVCaptureVideoPreviewLayer", "AVSampleBufferDisplayLayer", "CAMetalLayer", "CAEAGLLayer",
     ]
 
@@ -82,6 +81,8 @@ final class ReplayCapture: NSObject {
     private var keyboardFrame: CGRect = .zero
     /// When the last frame was asked for; nil before the first.
     private var lastFrameAt: Date?
+    /// True when that frame could have outlines; a tap is judged by the same kind of screen.
+    private var lastOutlines = false
     /// Watches taps on the key window without taking them.
     private let tapObserver: TapObserver
     /// Called on the main thread with each tap's position in window points, when the finger went down (ms epoch) and
@@ -90,7 +91,7 @@ final class ReplayCapture: NSObject {
     static var onTap: ((Double, Double, Int64, ReplaySnapshot) -> Void)?
 
     /// The state of one walk: the nodes so far, the views looked at, the window and the masking rule.
-    private final class Walk {
+    final class Walk {
         /// The nodes so far, back to front.
         var nodes: [ReplayNode] = []
         /// How many views were looked at.
@@ -99,11 +100,18 @@ final class ReplayCapture: NSObject {
         let window: UIWindow
         /// True when the site masks all text: no text is read at all.
         let maskText: Bool
+        /// True when SwiftUI areas are shown as outlines.
+        let outlines: Bool
+        /// The outline being made, while the walk is in a SwiftUI area (ReplayOutline.swift).
+        var drawing: OutlineDrawing?
+        /// The outlines made so far.
+        var done: [ReplayOutline] = []
 
         /// Starts a walk of `window`.
-        init(window: UIWindow, maskText: Bool) {
+        init(window: UIWindow, maskText: Bool, outlines: Bool) {
             self.window = window
             self.maskText = maskText
+            self.outlines = outlines
         }
 
         /// True once a cap is reached and the walk should stop.
@@ -168,31 +176,32 @@ final class ReplayCapture: NSObject {
     func screenForTap() -> ReplaySnapshot? {
         guard let last = lastFrameAt, abs(last.timeIntervalSinceNow) < Self.recordingFor
         else { return nil }
-        return read(maskText: true)
+        return read(maskText: true, outlines: lastOutlines)
     }
 
     /// The current screen for a frame (see `read`), noting that replay is recording.
-    func snapshot(maskText: Bool) -> ReplaySnapshot? {
+    func snapshot(maskText: Bool, outlines: Bool) -> ReplaySnapshot? {
         lastFrameAt = Date()
-        return read(maskText: maskText)
+        lastOutlines = outlines
+        return read(maskText: maskText, outlines: outlines)
     }
 
     /// The current screen, or nil when the app isn't in the foreground or has no key window. Main thread only.
-    /// `maskText` true means no text is read at all. Never throws; also (re)attaches the tap observer to the key
+    /// `maskText` true means no text is read at all; `outlines` true shows SwiftUI areas as outlines. Also (re)attaches the tap observer to the key
     /// window, so taps are seen while replay records.
-    private func read(maskText: Bool) -> ReplaySnapshot? {
+    private func read(maskText: Bool, outlines: Bool) -> ReplaySnapshot? {
         guard let app = Self.application(), app.applicationState == .active, let window = Self.keyWindow(app)
         else { return nil }
         if tapObserver.view !== window {
             tapObserver.view?.removeGestureRecognizer(tapObserver)
             window.addGestureRecognizer(tapObserver)
         }
-        return read(window: window, maskText: maskText)
+        return read(window: window, maskText: maskText, outlines: outlines)
     }
 
-    /// What `window` shows. Main thread only; separate from `read(maskText:)` so tests can pass a window of their own.
-    func read(window: UIWindow, maskText: Bool) -> ReplaySnapshot {
-        let walk = Walk(window: window, maskText: maskText)
+    /// What `window` shows. Main thread only; separate from the function above so tests can pass a window of their own.
+    func read(window: UIWindow, maskText: Bool, outlines: Bool = false) -> ReplaySnapshot {
+        let walk = Walk(window: window, maskText: maskText, outlines: outlines)
         visit(window, walk: walk, clip: window.bounds, unmaskedAbove: false)
         let whole = !walk.full
         if walk.visits >= Self.maxVisits {
@@ -208,7 +217,9 @@ final class ReplayCapture: NSObject {
             }
         }
         let size = window.windowScene?.screen.bounds.size ?? window.bounds.size
-        return ReplaySnapshot(nodes: walk.nodes, width: Double(size.width), height: Double(size.height), whole: whole)
+        return ReplaySnapshot(
+            nodes: walk.nodes, width: Double(size.width), height: Double(size.height), whole: whole,
+            outlines: walk.done)
     }
 
     /// The app object, looked up by name so this file also builds into app extensions (where
@@ -229,20 +240,31 @@ final class ReplayCapture: NSObject {
 
     /// Adds `view` and, unless it is a leaf kind, its subviews in drawing order (back to front). `clip` is the
     /// visible area left by clipping ancestors, in window points.
-    private func visit(_ view: UIView, walk: Walk, clip: CGRect, unmaskedAbove: Bool) {
+    func visit(_ view: UIView, walk: Walk, clip: CGRect, unmaskedAbove: Bool) {
         if walk.full { return }
         walk.visits += 1
+        if let until = walk.drawing?.until, Self.outlineClock() > until { walk.drawing?.late = true }
         if view.isHidden || view.alpha < 0.01 { return }
+        if let mark = view as? ReplayMark {
+            // Hides nothing by itself in a grey area; an outline uses it when it is finished.
+            walk.drawing?.marks.append((mark.words, view.convert(view.bounds, to: walk.window).intersection(clip)))
+            return
+        }
         if Self.isPrivate(view) {
             let area = areaCovered(by: view, walk: walk).intersection(clip)
             if !area.isNull && !area.isEmpty { add(walk, .grey, area) }
             return
         }
-        if view.bounds.width <= 0 || view.bounds.height <= 0 { return }
+        let unmasked = unmaskedAbove || Self.hasMarker(view)
         let full = view.convert(view.bounds, to: walk.window)
         let rect = full.intersection(clip)
-        if rect.isNull || rect.isEmpty { return }
-        let unmasked = unmaskedAbove || Self.hasMarker(view)
+        if view.bounds.width <= 0 || view.bounds.height <= 0 || rect.isNull || rect.isEmpty {
+            // SwiftUI may hold content, and marks, in a view with no size of its own.
+            if walk.drawing != nil, !view.clipsToBounds, !(view is UIControl), !(view is UITextView) {
+                visitSublayers(of: view.layer, in: view, walk: walk, clip: clip, unmasked: unmasked)
+            }
+            return
+        }
 
         let classKind = Self.kind(of: view)
         if classKind == .grey {
@@ -268,7 +290,12 @@ final class ReplayCapture: NSObject {
             }
             return
         }
+        if walk.drawing != nil {
+            outlineInside(view, walk: walk, rect: rect, clip: clip, unmasked: unmasked)
+            return
+        }
         if classKind == .swiftUIHost {
+            if walk.outlines, outline(view, walk: walk, rect: rect, clip: clip, unmasked: unmasked) { return }
             add(walk, .grey, rect)
             visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
             return
@@ -319,7 +346,7 @@ final class ReplayCapture: NSObject {
     }
 
     /// Appends one node (numbers are rounded and text cut again by ReplayController).
-    private func add(
+    func add(
         _ walk: Walk, _ kind: ReplayNodeKind, _ rect: CGRect, bg: String? = nil, fg: String? = nil,
         r: Double? = nil, fs: Double? = nil, tx: String? = nil
     ) {
@@ -401,7 +428,7 @@ final class ReplayCapture: NSObject {
     }
 
     /// The class's name without a Swift module prefix ("SwiftUI.Foo" becomes "Foo"; mangled names stay whole).
-    private static func shortName(of cls: AnyClass) -> String {
+    static func shortName(of cls: AnyClass) -> String {
         let name = NSStringFromClass(cls)
         if name.hasPrefix("_Tt") { return name }
         return name.split(separator: ".").last.map(String.init) ?? name
@@ -422,7 +449,7 @@ final class ReplayCapture: NSObject {
 
     /// `colour` (resolved for the view's light or dark appearance) as "#rrggbb", or "#rrggbbaa" when it is not
     /// fully opaque; nil when transparent or unreadable.
-    private func hex(_ colour: UIColor?, for view: UIView) -> String? {
+    func hex(_ colour: UIColor?, for view: UIView) -> String? {
         guard let colour = colour?.resolvedColor(with: view.traitCollection) else { return nil }
         var r: CGFloat = 0
         var g: CGFloat = 0
