@@ -76,8 +76,13 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - `Analytics.markPrivate(view)`, or an `accessibilityIdentifier` starting `ms-private`, hides a view and everything
   inside it: one grey box, nothing in it is read and no tap on it is recorded. It wins over `unmask`.
 - A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
-  box. Don't rely on that alone: one drawn as pictures or in `draw(_:)` can't be recognised. Mark every PIN pad
-  private.
+  box. Don't rely on that alone. Not found: keys in a ring (a dial) or another uneven layout, fewer than seven
+  digits on screen at once, keys that are images, digits in only two columns that aren't all there, and a pad drawn
+  in layers added to a plain view. Mark every PIN pad private.
+- The same rule makes other grids of buttons or labels in three or more even columns (tables, calendars, tiles) grey
+  when seven or more cells are on screen, and taps on them aren't recorded. That is the safe side.
+- A view of the app's own that draws itself (`draw(_:)`) can't be read. No tap is recorded on one that is over 100 x
+  100 points and has nothing in it.
 - Text fields and editable text views (`UITextField`, `UITextView`, a `UISearchBar`'s field, SwiftUI's
   `TextField`) are always an empty "input" box, even when unmasked; secure entry fields are "secure" boxes. They
   can never be unmasked.
@@ -89,9 +94,11 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   build it once a second, which costs too much. Screen names are still recorded; taps on a grey area are not.
 - Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
   delays or cancels a touch. No method swizzling. A tap on anything grey is dropped, judged by the screen at the
-  moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened.
-- The screen is read on the main thread at most once a second, and once more at a touch while recording. A read looks at no more than 5,000 views (200 characters a text); a screen with more than that, or with 400 boxes, is
-  one grey box and keeps no tap.
+  moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened. No tap is
+  recorded on a password field, and none until the service has answered in this app run.
+- The screen is read on the main thread at most once a second, and once more at a touch while recording. A read
+  looks at no more than 5,000 views (200 characters a text); a screen with more than that, with 400 boxes, or with
+  too many labels in no order to look through for keypads, is one grey box and keeps no tap.
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
