@@ -183,9 +183,9 @@ final class ReplaySwiftUITests: XCTestCase {
     }
 
     func testAFieldThatGrowsWithWhatIsTypedLooksTheSame() {
-        /// The field's box when it holds `value`.
+        /// The field's box as it is sent when it holds `value`.
         func field(_ value: String) -> [ReplayNode] {
-            inside(read(TextField("0", text: .constant(value)).fixedSize())).filter { $0.kind == .input }
+            inside(read(TextField("0", text: .constant(value)).fixedSize())).filter { $0.kind == .input }.map { $0.sent }
         }
         XCTAssertEqual(field("1").count, 1)
         XCTAssertEqual(field("1"), field("1234567890123"))
@@ -206,7 +206,8 @@ final class ReplaySwiftUITests: XCTestCase {
         XCTAssertEqual(empty.filter { $0.kind != .box && $0.kind != .text }.map { $0.kind }, kinds)
         XCTAssertEqual(full.filter { $0.kind != .box }.map { $0.kind }, kinds, "\(full)")
         XCTAssertEqual(
-            empty.filter { $0.kind == .input || $0.kind == .secure }, full.filter { $0.kind != .box },
+            empty.filter { $0.kind == .input || $0.kind == .secure }.map { $0.sent },
+            full.filter { $0.kind != .box }.map { $0.sent },
             "\((empty + full).map { "\($0.kind) \($0.x) \($0.y) \($0.w) \($0.h)" })")
         window.makeKeyAndVisible()
         let editor = find(UITextView.self)
@@ -237,7 +238,7 @@ final class ReplaySwiftUITests: XCTestCase {
         let nodes = inside(screen)
         XCTAssertEqual(nodes.filter { $0.kind != .box }.map { $0.kind }, [.text, .grey], "\(nodes)")
         let grey = nodes.last!
-        XCTAssertEqual([grey.w, grey.h], [300, 200])
+        XCTAssertEqual([grey.real[2], grey.h], [300, 200])
         XCTAssertFalse(keepsTap(screen, grey))
         XCTAssertTrue(keepsTap(screen, nodes.first { $0.kind == .text }!))
         XCTAssertTrue(nodes.allSatisfy { $0.tx == nil })
