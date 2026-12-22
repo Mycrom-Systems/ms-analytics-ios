@@ -83,7 +83,7 @@ extension ReplayCapture {
     /// The longest all outlines of one capture may take, in seconds: the main thread belongs to the app.
     static let outlineSeconds = 0.008
     /// The most marks in one area: each is compared with every node in it.
-    private static let maxMarks = 200
+    static let maxMarks = 200
     /// Everything in an outline begins and ends at a multiple of this many points.
     private static let barStep: CGFloat = 16
     /// How high every field in an outline is, in points.
@@ -113,16 +113,19 @@ extension ReplayCapture {
         let made = walk.drawing ?? drawing
         walk.drawing = nil
         let read = !walk.full && !made.late && made.marks.count <= Self.maxMarks
-        let inside = read ? Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk) : []
-        guard read, drawing.start + 1 + inside.count < Self.maxNodes else {
+        let inside = read ? Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk) : ([], [])
+        guard read, drawing.start + 1 + inside.kept.count < Self.maxNodes else {
             walk.nodes.removeSubrange(drawing.start...)
             walk.unseen.removeSubrange(unseen...)
             walk.visits = visits
             return false
         }
-        walk.nodes.replaceSubrange((drawing.start + 1)..., with: inside)
+        walk.nodes.replaceSubrange((drawing.start + 1)..., with: inside.kept)
+        // No tap on anything grey, also when it isn't sent.
+        walk.unseen += inside.all.filter { $0.kind == .grey || $0.kind == .secure }
         walk.done.append(ReplayOutline(
-            area: walk.nodes[drawing.start], nodes: inside, unknown: made.unknown.map { Self.node(.grey, $0) }))
+            area: walk.nodes[drawing.start], nodes: inside.kept, unknown: made.unknown.map { Self.node(.grey, $0) },
+            judged: inside.all))
         return true
     }
 
@@ -225,9 +228,21 @@ extension ReplayCapture {
         return CGRect(x: area.minX, y: top, width: area.width, height: fieldHeight)
     }
 
-    /// Hides the `secret` places, marked `.msPrivate()`: one grey box on top of each, and nothing of what is there.
+    /// Hides the `secret` places, marked `.msPrivate()`: one grey box on top of each, and nothing of what is there. No tap
+    /// is kept on what was grey there.
     static func hide(_ secret: [PrivatePlace], in walk: Walk) {
-        walk.nodes = without(secret, walk.nodes) + secret.map { grey($0, in: walk) }
+        let (kept, gone) = without(secret, walk.nodes)
+        walk.nodes = kept + outermost(secret).map { grey($0, in: walk) }
+        walk.unseen += gone.filter { $0.kind == .grey || $0.kind == .secure }
+    }
+
+    /// `secret` without the places that lie in another one: that there is one inside may tell what was chosen.
+    private static func outermost(_ secret: [PrivatePlace]) -> [PrivatePlace] {
+        secret.enumerated().filter { i, place in
+            !secret.enumerated().contains { j, other in
+                j != i && other.shows.contains(place.shows) && (other.shows != place.shows || j < i)
+            }
+        }.map { $0.element }
     }
 
     /// The grey box of a private place, on the grid: it may be as wide as one text.
@@ -238,41 +253,52 @@ extension ReplayCapture {
         return box
     }
 
-    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind it goes too: it
-    /// may be the private view's own background (SwiftUI makes that bigger, under a bar or the edge of the screen), and its
-    /// colour, or that it is there at all, may tell what was chosen.
-    private static func without(_ secret: [PrivatePlace], _ nodes: [ReplayNode]) -> [ReplayNode] {
-        if secret.isEmpty { return nodes }
+    /// `nodes` parted in what may be sent (`kept`) and what reaches into a `secret` place (`gone`). A box behind it goes too:
+    /// it may be the private view's own background (SwiftUI makes that bigger, under a bar or the edge of the screen), and
+    /// its colour, or that it is there at all, may tell what was chosen. Only a grey box around the whole place stays.
+    private static func without(
+        _ secret: [PrivatePlace], _ nodes: [ReplayNode]
+    ) -> (kept: [ReplayNode], gone: [ReplayNode]) {
+        if secret.isEmpty { return (nodes, []) }
         /// The rectangle of `box` (left, top, width, height).
         func rect(_ box: [Double]) -> CGRect { CGRect(x: box[0], y: box[1], width: box[2], height: box[3]) }
-        return nodes.filter { n in
+        var kept: [ReplayNode] = []
+        var gone: [ReplayNode] = []
+        for n in nodes {
             let box = rect(n.real)
-            if n.kind == .grey { return !secret.contains { box == $0.shows } } // the same place again is one box
-            if secret.contains(where: { box.intersects($0.shows) }) { return false }
             // A field is drawn at its top, also when only its bottom shows.
-            guard n.kind == .input || n.kind == .secure else { return true }
-            let all = rect(n.uncut ?? n.real)
-            return !secret.contains { all.intersects($0.whole) }
+            let field = n.kind == .input || n.kind == .secure ? rect(n.uncut ?? n.real) : nil
+            let hidden = secret.contains { place in
+                if box.intersects(place.shows) {
+                    return n.kind != .grey || box == place.shows || !box.contains(place.shows)
+                }
+                return field?.intersects(place.whole) ?? false
+            }
+            if hidden { gone.append(n) } else { kept.append(n) }
         }
+        return (kept, gone)
     }
 
     /// `nodes` with every private place replaced by one grey box on top, and the app's fixed words where it gave them
-    /// (never when the site hides text).
+    /// (never when the site hides text): what is sent (`kept`), and all of it with what was taken out (`all`).
     private static func applying(
         _ marks: [(words: String?, place: PrivatePlace)], to nodes: [ReplayNode], walk: Walk
-    ) -> [ReplayNode] {
-        var out = nodes
+    ) -> (kept: [ReplayNode], all: [ReplayNode]) {
         let shown = marks.filter { !$0.place.shows.isNull && !$0.place.shows.isEmpty }
         let secret = shown.filter { $0.words == nil }.map { $0.place }
-        for mark in shown where !walk.maskText {
-            guard let words = mark.words else { continue }
-            let rect = mark.place.shows
-            out.removeAll { $0.kind == .text && rect.contains(middle($0)) }
-            var text = node(.text, rect)
-            text.tx = ReplayController.cut(words, maxText)
+        let fixed = walk.maskText ? [] : shown.filter { $0.words != nil }
+        var out = fixed.isEmpty ? nodes : nodes.filter { n in
+            if n.kind != .text { return true }
+            let at = middle(n)
+            return !fixed.contains { $0.place.shows.contains(at) }
+        }
+        for mark in fixed {
+            var text = node(.text, mark.place.shows)
+            text.tx = ReplayController.cut(mark.words ?? "", maxText)
             out.append(text)
         }
-        return without(secret, out) + secret.map { grey($0, in: walk) }
+        let greys = outermost(secret).map { grey($0, in: walk) }
+        return (without(secret, out).kept + greys, out + greys)
     }
 
     /// The middle of `n` where it really is.

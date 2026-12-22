@@ -267,9 +267,8 @@ final class ReplayCapture: NSObject {
             if walk.drawing != nil {
                 walk.drawing?.marks.append((mark.words, place)) // used when the outline is finished
             } else if mark.words == nil, !place.shows.isNull, !place.shows.isEmpty {
-                // It lies on top of what it hides, so that was added already. A grey area hides it again when it is done.
-                Self.hide([place], in: walk)
-                walk.secret.append(place)
+                // It lies on top of what it hides, so that was added already. A grey area hides all of them at its end.
+                if walk.inGreyArea { walk.secret.append(place) } else { Self.hide([place], in: walk) }
             }
             return
         }
@@ -334,8 +333,10 @@ final class ReplayCapture: NSObject {
             add(walk, .grey, rect)
             visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
             walk.inGreyArea = outer
-            // Once more, for anything SwiftUI put above a mark.
-            if walk.secret.count > found { Self.hide(Array(walk.secret[found...]), in: walk) }
+            // At the end, so also what SwiftUI put above a mark is hidden. Too many to compare: all of the area is one.
+            var secret = Array(walk.secret[found...])
+            if secret.count > Self.maxMarks { secret = [PrivatePlace(shows: rect, whole: full)] }
+            if !secret.isEmpty { Self.hide(secret, in: walk) }
             return
         }
         if classKind == .swiftUIPrivate {

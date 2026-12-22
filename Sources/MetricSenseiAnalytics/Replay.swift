@@ -98,6 +98,8 @@ struct ReplayOutline {
     var nodes: [ReplayNode]
     /// Places where no tap may be kept.
     var unknown: [ReplayNode]
+    /// What a tap is judged by when that is more than `nodes`: also what was taken out around private places. Never sent.
+    var judged: [ReplayNode]?
 }
 
 /// One wireframe node: a rectangle in absolute screen points, back to front, with optional colours, corner radius,

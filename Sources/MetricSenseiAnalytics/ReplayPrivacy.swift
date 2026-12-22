@@ -110,7 +110,7 @@ enum ReplayPrivacy {
         return screen.outlines.allSatisfy { o in
             // By where things really are: what an outline adds to their sides isn't theirs.
             guard isOn(o.area, x, y) else { return true }
-            let hit = o.nodes.filter { isOn($0, x, y) }
+            let hit = (o.judged ?? o.nodes).filter { isOn($0, x, y) }
             guard let front = hit.last, max(front.h, front.uncut?[3] ?? 0) <= rowHeight else { return false }
             return o.unknown.allSatisfy { u in
                 // A key drawn at its edge reaches further than what is drawn. Close to it a tap is kept only when it

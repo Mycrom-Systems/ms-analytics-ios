@@ -20,6 +20,16 @@ private struct Fields: View {
     }
 }
 
+/// A UIKit view the app marked private.
+private struct MaskedView: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        ReplayCapture.markPrivate(view)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 /// A PIN pad that is one control of the app's own.
 private struct ControlPad: UIViewRepresentable {
     func makeUIView(context: Context) -> UIControl { UIControl() }
@@ -330,6 +340,7 @@ final class ReplaySwiftUITests: XCTestCase {
             XCTAssertEqual(shown[0], shown[1], "\(i)")
             XCTAssertEqual(shown[0], shown[2], "\(i)")
             XCTAssertTrue(shown[0].contains { $0.kind == .grey }, "\(i)")
+            XCTAssertTrue(shown[0].contains { $0.kind == .text }, "the title or the tab's label shows: \(i) \(shown[0])")
         }
     }
 
@@ -386,7 +397,45 @@ final class ReplaySwiftUITests: XCTestCase {
         }
     }
 
-    func testADrawnPadBesideAFieldKeepsNoTap() {
+    func testWhatIsInAPrivateViewIsNotToldByABoxOfItsOwn() {
+        /// A private card that has `extra` in it only when something was chosen.
+        func shown(_ extra: AnyView?) -> [[ReplayNode]] {
+            read(VStack(spacing: 20) {
+                VStack { Text("Question"); if let extra = extra { extra.frame(width: 80, height: 40) } }
+                    .frame(width: 300, height: 200).msPrivate()
+                Text("Next")
+            })
+            return [again(), again(outlines: false)].map { $0.nodes.map { $0.sent } }
+        }
+        let none = shown(nil)
+        XCTAssertEqual(none[0].filter { $0.kind == .grey }.count, 1)
+        for (i, extra) in [AnyView(Text("Yes").msPrivate()), AnyView(MaskedView()), AnyView(UIKitForm())].enumerated() {
+            XCTAssertEqual(shown(extra), none, "\(i)")
+        }
+    }
+
+    func testAPanelWithAPrivatePartStillCoversWhatIsBehindIt() {
+        let screen = read(ZStack {
+            VStack(spacing: 0) { ForEach(0..<5) { Text("Row \($0)").frame(width: 390, height: 40).background(Color.yellow) } }
+            HStack(spacing: 0) {
+                Text("Jane").frame(width: 100, height: 200).msPrivate()
+                Color.white.frame(width: 290, height: 200)
+            }.background(Color.white)
+        })
+        XCTAssertTrue(inside(screen).contains { $0.kind == .grey })
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 300, y: 422))
+    }
+
+    func testTooManyPrivatePlacesMakeTheAreaGrey() {
+        read(VStack(spacing: 0) {
+            ForEach(0..<15) { _ in HStack(spacing: 0) { ForEach(0..<15) { _ in Color.red.frame(width: 10, height: 10).msPrivate() } } }
+        })
+        let screen = again()
+        XCTAssertTrue(screen.outlines.isEmpty)
+        XCTAssertEqual(screen.nodes.filter { $0.kind == .grey }.count, 1, "\(screen.nodes.count)")
+    }
+
+    func testAFieldsBandIsNotTheField() {
         let screen = read(HStack(spacing: 0) {
             TextField("Code", text: .constant("")).frame(width: 100, height: 40)
             Canvas { context, size in context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray)) }
@@ -396,8 +445,10 @@ final class ReplaySwiftUITests: XCTestCase {
         let field = inside(screen).first { $0.kind == .input }!
         XCTAssertEqual(field.real[2], 100, accuracy: 1)
         // The pad is one row high, so a tap on it is kept as one on a row; past it nothing is known.
-        let front = inside(screen).last { $0.real[0] <= 220 && $0.real[0] + $0.real[2] >= 220 }
+        let front = screen.outlines[0].nodes.last { $0.real[0] <= 220 && $0.real[0] + $0.real[2] >= 220 }
+        XCTAssertNotNil(front)
         XCTAssertNotEqual(front?.kind, .input, "the pad isn't taken for the field: \(inside(screen))")
+        XCTAssertTrue(ReplayPrivacy.tapAllowed(screen, x: 220, y: 422), "a tap on the pad counts as one on a row")
         XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 370, y: 422), "beside both, in the field's band")
     }
 
