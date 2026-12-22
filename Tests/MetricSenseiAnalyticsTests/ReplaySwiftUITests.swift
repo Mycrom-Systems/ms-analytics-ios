@@ -20,6 +20,12 @@ private struct Fields: View {
     }
 }
 
+/// A PIN pad that is one control of the app's own.
+private struct ControlPad: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIControl { UIControl() }
+    func updateUIView(_ view: UIControl, context: Context) {}
+}
+
 /// A PIN pad; `filled` keys have a round background, others are only a digit.
 private struct Pad: View {
     var filled: Bool
@@ -244,7 +250,7 @@ final class ReplaySwiftUITests: XCTestCase {
         XCTAssertTrue(nodes.allSatisfy { $0.tx == nil })
     }
 
-    func testAPrivateViewsOwnColourIsNeverSentButTheCardsAroundItIs() {
+    func testAPrivateViewsOwnColourIsNeverSent() {
         /// The outline of a card with an answer whose background says what was chosen.
         func shown(_ chosen: Bool) -> [ReplayNode] {
             inside(read(VStack(spacing: 30) {
@@ -253,7 +259,8 @@ final class ReplaySwiftUITests: XCTestCase {
             }.padding(30).background(Color.orange)))
         }
         XCTAssertEqual(shown(true), shown(false))
-        XCTAssertEqual(shown(true).filter { $0.kind == .box }.count, 1, "\(shown(true))")
+        // The card is behind the answer, so it isn't shown: its box can't be told from the answer's own background.
+        XCTAssertEqual(shown(true).filter { $0.kind == .box }.count, 0, "\(shown(true))")
         // Alone at the top its colour reaches under the status bar, so its box is bigger than the view.
         func top(_ chosen: Bool) -> [ReplayNode] {
             inside(read(VStack {
@@ -282,17 +289,100 @@ final class ReplaySwiftUITests: XCTestCase {
     }
 
     func testAPrivateMarkAroundTabsAListOrANavigationViewHidesAllOfIt() {
-        let views = [
-            AnyView(TabView { Text("Jane").tabItem { Text("Home") } }),
-            AnyView(List(0..<20) { Text("Row \($0)") }),
-            AnyView(NavigationView { Text("Jane").navigationTitle("Account") }.navigationViewStyle(.stack)),
-        ]
-        for (i, view) in views.enumerated() {
-            read(view.msPrivate().ignoresSafeArea())
-            for screen in [again(), again(outlines: false)] {
+        /// The views; `colour` is behind what is private.
+        func views(_ colour: Color) -> [AnyView] {
+            [
+                AnyView(TabView { Text("Jane").background(colour).tabItem { Text("Home") } }),
+                AnyView(List(0..<20) { Text("Row \($0)").background(colour).listRowBackground(colour) }),
+                AnyView(NavigationView { Text("Jane").background(colour).navigationTitle("Account") }
+                    .navigationViewStyle(.stack)),
+            ]
+        }
+        for i in 0..<3 {
+            read(views(.green)[i].msPrivate().ignoresSafeArea())
+            let green = [again(), again(outlines: false)]
+            read(views(.red)[i].msPrivate().ignoresSafeArea())
+            let red = [again(), again(outlines: false)]
+            for (screen, other) in zip(green, red) {
                 XCTAssertTrue(screen.nodes.allSatisfy { $0.kind == .grey || $0.kind == .box }, "\(i) \(screen.nodes)")
+                XCTAssertEqual(screen.nodes.map { $0.sent }, other.nodes.map { $0.sent }, "\(i)")
                 XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 422))
             }
+            XCTAssertTrue(inside(green[0]).allSatisfy { $0.kind == .grey }, "\(i) \(inside(green[0]))")
+        }
+    }
+
+    func testAPrivateColourUnderABarIsNotSent() {
+        /// A private answer that touches the bar at the top or the bottom, so its background reaches under it.
+        func answer(_ colour: Color) -> some View {
+            Text("Yes").frame(maxWidth: .infinity, minHeight: 80).background(colour).msPrivate()
+        }
+        func views(_ colour: Color) -> [AnyView] {
+            [
+                AnyView(NavigationView {
+                    VStack { answer(colour); Spacer() }.navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
+                }.navigationViewStyle(.stack)),
+                AnyView(TabView { VStack { Spacer(); answer(colour) }.tabItem { Text("Home") } }),
+            ]
+        }
+        for i in 0..<2 {
+            let shown = [Color.green, .red, .clear].map { inside(read(views($0)[i])).map { $0.sent } }
+            XCTAssertEqual(shown[0], shown[1], "\(i)")
+            XCTAssertEqual(shown[0], shown[2], "\(i)")
+            XCTAssertTrue(shown[0].contains { $0.kind == .grey }, "\(i)")
+        }
+    }
+
+    func testAPrivateEditorScrolledPartlyAwayIsHidden() {
+        /// What shows of a list of 300 points whose content, a private editor and a text, is moved up by `by`.
+        func shown(_ by: CGFloat) -> [ReplayNode] {
+            inside(read(VStack(spacing: 0) {
+                Text("Header").frame(width: 390, height: 60)
+                VStack(spacing: 0) {
+                    TextEditor(text: .constant("Jane")).frame(width: 300, height: 120).msPrivate()
+                    Text("Next").frame(height: 60)
+                }.offset(y: -by).frame(width: 390, height: 300, alignment: .top).clipped()
+                Spacer(minLength: 0)
+            }))
+        }
+        for by in [0, 60, 100] as [CGFloat] {
+            let nodes = shown(by)
+            XCTAssertFalse(nodes.contains { $0.kind == .input }, "\(by) \(nodes)")
+            XCTAssertEqual(nodes.filter { $0.kind == .grey }.map { $0.h }, [Double(120 - by)], "\(by)")
+            XCTAssertEqual(nodes.filter { $0.kind == .text }.count, 2, "\(by) \(nodes)")
+        }
+    }
+
+    func testAPrivateRowAtTheBottomEdgeOrUnderAPinnedHeaderDoesntShowItsColour() {
+        func views(_ colour: Color) -> [AnyView] {
+            let row = Text("Yes").frame(width: 390, height: 80).background(colour).msPrivate()
+            return [
+                AnyView(VStack(spacing: 0) {
+                    VStack(spacing: 0) { Text("First").frame(height: 60); row }
+                        .frame(width: 390, height: 100, alignment: .top).clipped()
+                    Text("Footer").frame(height: 60)
+                }),
+                AnyView(ScrollView {
+                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                        Section(header: Text("Header").frame(width: 390, height: 60).background(Color.white)) {
+                            row
+                            ForEach(0..<30) { Text("Row \($0)").frame(height: 60) }
+                        }
+                    }
+                }),
+            ]
+        }
+        for i in 0..<2 {
+            let shown = [Color.green, .red].map { colour -> [ReplayNode] in
+                read(views(colour)[i])
+                if i == 1 {
+                    find(UIScrollView.self)?.contentOffset.y += 40
+                    settle()
+                }
+                return inside(again()).map { $0.sent }
+            }
+            XCTAssertEqual(shown[0], shown[1], "\(i)")
+            XCTAssertEqual(shown[0].filter { $0.kind == .grey }.count, 1, "\(i) \(shown[0])")
         }
     }
 
@@ -305,7 +395,22 @@ final class ReplaySwiftUITests: XCTestCase {
         })
         let field = inside(screen).first { $0.kind == .input }!
         XCTAssertEqual(field.real[2], 100, accuracy: 1)
+        // The pad is one row high, so a tap on it is kept as one on a row; past it nothing is known.
+        let front = inside(screen).last { $0.real[0] <= 220 && $0.real[0] + $0.real[2] >= 220 }
+        XCTAssertNotEqual(front?.kind, .input, "the pad isn't taken for the field: \(inside(screen))")
         XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 370, y: 422), "beside both, in the field's band")
+    }
+
+    func testAControlScrolledAwayButForItsLastRowKeepsNoTap() {
+        let screen = read(VStack(spacing: 0) {
+            Text("Header").frame(width: 390, height: 60)
+            ControlPad().frame(width: 240, height: 320).offset(y: -260)
+                .frame(width: 390, height: 60, alignment: .top).clipped()
+        })
+        let pad = inside(screen).first { $0.kind == .box }
+        XCTAssertNotNil(pad, "\(inside(screen))")
+        XCTAssertEqual(pad?.h ?? 0, 60, accuracy: 1)
+        XCTAssertFalse(pad.map { keepsTap(screen, $0) } ?? true)
     }
 
     func testAPrivateViewIsHiddenInAGreyAreaToo() {

@@ -111,13 +111,14 @@ With "Show SwiftUI and Compose screens" on (off by default), a SwiftUI screen is
 and boxes for its buttons, pictures and fields. What leaves the phone:
 - A text is a bar. The left and right of bars, boxes and pictures are rounded outwards, so a width doesn't give the
   words away. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
-  the words you write there, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
+  the words you write there, at the text's exact width, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
   site's "mask all text" setting overrides it.
 - A field someone types in is one empty box as wide as the SwiftUI area, the same empty or full. What stands beside or
   under a field that grows still moves with it, and hints at how much was typed: mark such a field and what is around it
   private.
 - `.msPrivate()` hides a view and everything in it, also while the area is grey: one grey box, no tap recorded, and
-  nothing of what is in it is kept, its own background colour included.
+  nothing of what is in it is kept. The boxes and colours behind it aren't shown either: they may be its own. Put it after
+  modifiers that move or grow the view, such as `.offset` and `.scaleEffect`, or what is moved out of its place shows.
 - Fill colours are sent. So a checkbox you draw yourself shows if it is ticked, a progress bar how far it is, and
   boxes for a code how many there are. Mark those private when that is personal.
 - A tap is kept only on a text, button, row or picture up to 72 points high. Anything drawn higher could be a keypad.

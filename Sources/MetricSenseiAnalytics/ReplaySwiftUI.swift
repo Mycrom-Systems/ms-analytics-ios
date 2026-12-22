@@ -82,6 +82,8 @@ struct OutlineDrawing {
 extension ReplayCapture {
     /// The longest all outlines of one capture may take, in seconds: the main thread belongs to the app.
     static let outlineSeconds = 0.008
+    /// The most marks in one area: each is compared with every node in it.
+    private static let maxMarks = 200
     /// Everything in an outline begins and ends at a multiple of this many points.
     private static let barStep: CGFloat = 16
     /// How high every field in an outline is, in points.
@@ -110,8 +112,9 @@ extension ReplayCapture {
         visitSublayers(of: host.layer, in: host, walk: walk, clip: host.clipsToBounds ? rect : clip, unmasked: unmasked)
         let made = walk.drawing ?? drawing
         walk.drawing = nil
-        let inside = Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk)
-        guard !walk.full, !made.late, drawing.start + 1 + inside.count < Self.maxNodes else {
+        let read = !walk.full && !made.late && made.marks.count <= Self.maxMarks
+        let inside = read ? Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk) : []
+        guard read, drawing.start + 1 + inside.count < Self.maxNodes else {
             walk.nodes.removeSubrange(drawing.start...)
             walk.unseen.removeSubrange(unseen...)
             walk.visits = visits
@@ -235,24 +238,21 @@ extension ReplayCapture {
         return box
     }
 
-    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind the whole of
-    /// it stays only when it is bigger, all of it, and also behind something else that shows: otherwise it is the private
-    /// view's own background, whose colour may tell what was chosen.
+    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind it goes too: it
+    /// may be the private view's own background (SwiftUI makes that bigger, under a bar or the edge of the screen), and its
+    /// colour, or that it is there at all, may tell what was chosen.
     private static func without(_ secret: [PrivatePlace], _ nodes: [ReplayNode]) -> [ReplayNode] {
         if secret.isEmpty { return nodes }
         /// The rectangle of `box` (left, top, width, height).
         func rect(_ box: [Double]) -> CGRect { CGRect(x: box[0], y: box[1], width: box[2], height: box[3]) }
-        let others = nodes.filter { n in n.kind != .box && !secret.contains { rect(n.real).intersects($0.shows) } }
         return nodes.filter { n in
             let box = rect(n.real)
+            if n.kind == .grey { return !secret.contains { box == $0.shows } } // the same place again is one box
+            if secret.contains(where: { box.intersects($0.shows) }) { return false }
+            // A field is drawn at its top, also when only its bottom shows.
+            guard n.kind == .input || n.kind == .secure else { return true }
             let all = rect(n.uncut ?? n.real)
-            return secret.allSatisfy { place in
-                if !box.intersects(place.shows) { return true }
-                if n.kind == .grey { return box != place.shows } // the same place again is one box
-                return n.kind == .box && all.contains(place.whole)
-                    && all.width * all.height > place.whole.width * place.whole.height + 1
-                    && others.contains { box.contains(middle($0)) }
-            }
+            return !secret.contains { all.intersects($0.whole) }
         }
     }
 
