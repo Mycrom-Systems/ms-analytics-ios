@@ -340,7 +340,7 @@ final class ReplaySwiftUITests: XCTestCase {
             XCTAssertEqual(shown[0], shown[1], "\(i)")
             XCTAssertEqual(shown[0], shown[2], "\(i)")
             XCTAssertTrue(shown[0].contains { $0.kind == .grey }, "\(i)")
-            XCTAssertTrue(shown[0].contains { $0.kind == .text || $0.kind == .box }, "the title or the tab's label shows: \(i) \(shown[0])")
+            XCTAssertTrue(shown[0].contains { $0.kind == .text || $0.bg == "#e4e8ee" }, "the title or the tab's label shows: \(i) \(shown[0])")
         }
     }
 
@@ -414,13 +414,51 @@ final class ReplaySwiftUITests: XCTestCase {
         }
     }
 
+    func testAGreyBoxThatFillsAPrivatePlaceIsHiddenAlsoAtThirdsOfAPoint() {
+        /// The grey boxes left when `boxes` were there and `places` are private.
+        func greys(_ boxes: [CGRect], _ places: [CGRect]) -> Int {
+            let walk = ReplayCapture.Walk(window: window, maskText: false, outlines: true)
+            for box in boxes { ReplayCapture.shared.add(walk, .grey, box, of: box) }
+            ReplayCapture.hide(places.map { PrivatePlace(shows: $0, whole: $0) }, in: walk)
+            return walk.nodes.count
+        }
+        for i in 0..<60 {
+            for j in 0..<20 {
+                let third: CGFloat = 1.0 / 3
+                let place = CGRect(
+                    x: CGFloat(i) * third, y: 100 + CGFloat(j) * third, width: 100 + CGFloat(j) * third,
+                    height: 50 + CGFloat(i) * third)
+                // The same place, as adding up its parts gives it.
+                let box = CGRect(
+                    x: place.minX, y: place.minY, width: (place.minX + place.width) - place.minX + 1e-9,
+                    height: (place.minY + place.height) - place.minY + 1e-9)
+                XCTAssertEqual(greys([box], [place]), 1, "\(place)")
+                // A mark inside another one, at its right edge.
+                let nested = CGRect(x: box.maxX - 40 * third, y: box.minY, width: 40 * third + 1e-9, height: 20)
+                XCTAssertEqual(greys([], [nested, place]), 1, "\(place)")
+                XCTAssertEqual(greys([], [box, place]), 1, "\(place)")
+                XCTAssertEqual(greys([box.insetBy(dx: 0, dy: -20)], [place]), 2, "a bigger grey area stays")
+            }
+        }
+    }
+
+    func testAPrivateMapSizedViewInAThirdsLayoutLeavesOneGreyBox() {
+        for width in [100.0, 100.0 + 1.0 / 3, 151.0 + 2.0 / 3] {
+            let screen = read(HStack(spacing: 7) {
+                Text("Next")
+                MaskedView().frame(width: width, height: width / 3).msPrivate()
+            })
+            XCTAssertEqual(inside(screen).filter { $0.kind == .grey }.count, 1, "\(width) \(inside(screen))")
+        }
+    }
+
     func testAPanelWithAPrivatePartStillCoversWhatIsBehindIt() {
         let screen = read(ZStack {
             VStack(spacing: 0) { ForEach(0..<5) { Text("Row \($0)").frame(width: 390, height: 40).background(Color.yellow) } }
             HStack(spacing: 0) {
                 Text("Jane").frame(width: 100, height: 200).msPrivate()
-                Color.white.frame(width: 290, height: 200)
-            }.background(Color.white)
+                Spacer(minLength: 0) // nothing of its own here: only the panel's background covers the rows
+            }.frame(width: 390, height: 200).background(Color.white)
         })
         XCTAssertTrue(inside(screen).contains { $0.kind == .grey })
         XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 300, y: 422))
