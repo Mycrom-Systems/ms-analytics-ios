@@ -71,7 +71,8 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   with `Analytics.unmask(view)` (it covers the view and everything inside it), or give the view an
   `accessibilityIdentifier` starting `ms-unmask` (also in Interface Builder). `unmask` sets the identifier when
   the view has none; a view with its own identifier keeps it. When the site's "mask all text" setting is on, no
-  text is sent even for unmasked views.
+  text is sent even for unmasked views. After an app start no text is sent until the service has answered with
+  the site's settings.
 - `Analytics.markPrivate(view)`, or an `accessibilityIdentifier` starting `ms-private`, hides a view and everything
   inside it: one grey box, nothing in it is read and no tap on it is recorded. It wins over `unmask`.
 - A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
@@ -89,7 +90,8 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
   delays or cancels a touch. No method swizzling. A tap on anything grey is dropped, judged by the screen at the
   moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened.
-- The screen is read on the main thread at most once a second, and once more at a touch while recording. A read looks at no more than 5,000 views (400 nodes a frame, 200 characters a text).
+- The screen is read on the main thread at most once a second, and once more at a touch while recording. A read looks at no more than 5,000 views (200 characters a text); a screen with more than that, or with 400 boxes, is
+  one grey box and keeps no tap.
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.

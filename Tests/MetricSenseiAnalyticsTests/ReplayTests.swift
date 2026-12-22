@@ -114,6 +114,8 @@ final class ReplayTests: XCTestCase {
         )
         let r = ReplayController(deps: deps)
         r.configure(site: "MS-APP00001", app: "com.acme.shop", host: "https://h")
+        // The site's answer in this run.
+        if let s = settings { r.applySettings(["on": s.on, "sample": s.sample, "maskText": s.maskText] as [String: Any]) }
         r.setScreenSize(width: 390, height: 844)
         r.setScreen("Home")
         return r
@@ -518,6 +520,16 @@ final class ReplayTests: XCTestCase {
         ]
         XCTAssertEqual(ReplayController.clean(raw, maskText: false).map { $0.tx }, ["Hello", nil, nil, nil])
         XCTAssertTrue(ReplayController.clean(raw, maskText: true).allSatisfy { $0.tx == nil })
+    }
+
+    func testTextStaysHiddenAfterALaunchUntilTheSiteAnswers() {
+        let r = ReplayController(deps: ReplayDependencies(
+            clock: { 0 }, capture: { _, done in done(nil) }, send: { _, _, _ in }, session: { (sid: "", vid: "") },
+            prefs: FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: false), consent: true),
+            os: "iOS", randomHex: { String(repeating: "1", count: $0) }))
+        XCTAssertEqual(r.settings, ReplaySettings(on: true, sample: 100, maskText: true))
+        r.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])
+        XCTAssertEqual(r.settings?.maskText, false)
     }
 
     func testMaskTextFromTheSiteReachesTheCaptureAndTheFrames() {

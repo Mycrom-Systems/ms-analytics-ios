@@ -27,7 +27,12 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # The older runner has the simulators of the iOS version before: SwiftUI draws differently from one to the next.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

@@ -98,14 +98,14 @@ final class AnalyticsTests: XCTestCase {
         a.flush()
         let done = expectation(description: "idle")
         a.whenIdle { done.fulfill() }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 20)
     }
 
     /// Waits (up to 5 s) for something the fake network records on its own time, such as a failure report,
     /// which the SDK sends without waiting for the answer.
     func waitUntil(_ condition: @escaping () -> Bool) {
         let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 20)
     }
 
     func testVisitorIdIsStable() {

@@ -14,19 +14,19 @@ import Foundation
 /// Finds keypads in a wireframe and decides which taps may be kept; see the file comment.
 enum ReplayPrivacy {
     /// A key is at least and at most this wide, in points (bigger things are cards or photos).
-    private static let keyWidths = 4.0...160.0
+    private static let keyWidths = 4.0...360.0
     /// A key is at least and at most this high, in points.
-    private static let keyHeights = 8.0...100.0
+    private static let keyHeights = 8.0...160.0
     /// Centres this close, in points, are in the same row or column.
     private static let near = 8.0
-    /// Fewest keys that make a keypad; a pad has at least the digits 1 to 9.
-    private static let minKeys = 9
+    /// Fewest keys that make a keypad: the digits 1 to 9, less one that is made differently (a 1 without letters).
+    private static let minKeys = 8
     /// This many keys in one row are a row of digits, a letter keyboard or a calendar.
     private static let longRow = 7
     /// How far, in points, the keys of a pad drawn as one picture may reach past what is drawn.
     private static let unknownMargin = 60.0
     /// Rows of one keypad are at most this far apart, in points.
-    private static let maxPitch = 160.0
+    private static let maxPitch = 220.0
 
     /// A rectangle in screen points: left, top, right and bottom.
     private struct Area {

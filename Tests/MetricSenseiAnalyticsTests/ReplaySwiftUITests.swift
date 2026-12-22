@@ -159,14 +159,15 @@ final class ReplaySwiftUITests: XCTestCase {
 
     func testAPrivateSheetOverARecordedScreenIsGreyFromTheFirstTap() {
         read(Text("Recorded"))
+        // UIKit puts a sheet in the window beside the screen's own view (presenting one needs a running app).
         let sheet = UIHostingController(rootView: Pad(filled: true).msPrivate())
-        window.rootViewController?.present(sheet, animated: false)
+        sheet.view.frame = CGRect(x: 0, y: 50, width: 390, height: 794)
+        window.addSubview(sheet.view)
         settle()
         let screen = again()
-        print("MEASURED sheet \(screen.nodes.map { "\($0.kind) \($0.x) \($0.y) \($0.w) \($0.h)" }) \(screen.outlines.count)")
         XCTAssertTrue(screen.nodes.contains { $0.kind == .grey })
         XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 450))
-        window.rootViewController?.dismiss(animated: false)
+        sheet.view.removeFromSuperview()
     }
 
     func testPinPadsKeepNoTapWithOrWithoutKeyShapesOrDrawnOnACanvas() {

@@ -14,9 +14,9 @@
 //   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
 //   - SwiftUI: a hosting view's area is one grey box, with the UIKit views inside it (a TextField's UITextField, a
 //     map, a web view) drawn on top with their own kinds. When the site turned on outlines for the app,
-//     ReplayOutline.swift shows where its texts, pictures and boxes are instead. SwiftUI's accessibility tree is
+//     ReplaySwiftUI.swift shows where its texts, pictures and boxes are instead. SwiftUI's accessibility tree is
 //     never read: that would make SwiftUI build it on every capture (once a second), which is not cheap.
-//   - When the walk is stopped by its limit on views, the whole window is grey: what wasn't looked at may be private.
+//   - When the walk is stopped by a limit, the frame is one grey box: what wasn't looked at may be private.
 // Taps are watched by a gesture recognizer on the key window that never recognizes anything: it can't take a touch
 // from the app or block another gesture. No method swizzling. The screen is read when the finger goes down, before
 // the app reacts, and a tap on anything grey is dropped (ReplayPrivacy.swift).
@@ -74,7 +74,7 @@ final class ReplayCapture: NSObject {
     private static var kindCache: [ObjectIdentifier: ClassKind] = [:]
     /// Views `Analytics.unmask` marked that already had an accessibilityIdentifier of the app's own (kept as is).
     private static let unmaskedViews = NSHashTable<UIView>.weakObjects()
-    /// The same for views `Analytics.markPrivate` marked.
+    /// Every view `Analytics.markPrivate` marked, so it stays private when the app changes its identifier later.
     private static let privateViews = NSHashTable<UIView>.weakObjects()
 
     /// The keyboard's frame in screen coordinates while it is shown, else .zero.
@@ -162,21 +162,22 @@ final class ReplayCapture: NSObject {
         }
     }
 
-    /// Marks `view` (and everything inside it) as private. Main thread only. As `markUnmasked`: a view with an
-    /// accessibilityIdentifier of its own keeps it and is remembered here instead.
+    /// Marks `view` (and everything inside it) as private. Main thread only. It is remembered
+    /// here (weakly); one without an accessibilityIdentifier of its own also gets "ms-private", for UI tests.
     static func markPrivate(_ view: UIView) {
-        if let id = view.accessibilityIdentifier, !id.isEmpty, !id.hasPrefix(marker) {
-            if !id.hasPrefix(privateMarker) { privateViews.add(view) }
-        } else {
-            view.accessibilityIdentifier = privateMarker
-        }
+        privateViews.add(view)
+        let id = view.accessibilityIdentifier ?? ""
+        if id.isEmpty || id.hasPrefix(marker) { view.accessibilityIdentifier = privateMarker }
     }
 
-    /// The screen under a finger that just went down, with no text read; nil when nothing is being recorded.
-    func screenForTap() -> ReplaySnapshot? {
-        guard let last = lastFrameAt, abs(last.timeIntervalSinceNow) < Self.recordingFor
+    /// The screen under a finger that just went down in `window`, with no text read; nil when nothing is being
+    /// recorded, and when another window is in front by now: the finger's place says nothing about that one.
+    func screenForTap(in window: UIWindow?) -> ReplaySnapshot? {
+        guard let last = lastFrameAt, abs(last.timeIntervalSinceNow) < Self.recordingFor,
+              let window = window, let app = Self.application(), app.applicationState == .active,
+              window === Self.keyWindow(app)
         else { return nil }
-        return read(maskText: true, outlines: lastOutlines)
+        return read(window: window, maskText: true, outlines: lastOutlines)
     }
 
     /// The current screen for a frame (see `read`), noting that replay is recording.
@@ -204,15 +205,15 @@ final class ReplayCapture: NSObject {
         let walk = Walk(window: window, maskText: maskText, outlines: outlines)
         visit(window, walk: walk, clip: window.bounds, unmaskedAbove: false)
         let whole = !walk.full
-        if walk.visits >= Self.maxVisits {
-            if walk.nodes.count >= Self.maxNodes { walk.nodes.removeLast() }
+        if walk.full {
+            // What wasn't looked at may be private, and half a keypad can't be recognised.
+            walk.nodes.removeAll()
             add(walk, .grey, window.bounds)
         }
         if !keyboardFrame.isEmpty {
             let rect = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
                 .intersection(window.bounds)
             if !rect.isNull && !rect.isEmpty {
-                if walk.nodes.count >= Self.maxNodes { walk.nodes.removeLast() }
                 add(walk, .grey, rect)
             }
         }
@@ -255,18 +256,21 @@ final class ReplayCapture: NSObject {
             if !area.isNull && !area.isEmpty { add(walk, .grey, area) }
             return
         }
-        let unmasked = unmaskedAbove || Self.hasMarker(view)
         let full = view.convert(view.bounds, to: walk.window)
         let rect = full.intersection(clip)
-        if view.bounds.width <= 0 || view.bounds.height <= 0 || rect.isNull || rect.isEmpty {
-            // SwiftUI may hold content, and marks, in a view with no size of its own.
-            if walk.drawing != nil, !view.clipsToBounds, !(view is UIControl), !(view is UITextView) {
+        let unmasked = unmaskedAbove || Self.hasMarker(view)
+        let classKind = Self.kind(of: view)
+        if rect.isNull || rect.isEmpty {
+            // Nothing of it shows, but its subviews may stick out of it.
+            if view.clipsToBounds || classKind == .grey || Self.isLeaf(view) { return }
+            if walk.drawing != nil && !(view is UIControl) {
+                // SwiftUI may hold content, and marks, in a view with no size of its own.
                 visitSublayers(of: view.layer, in: view, walk: walk, clip: clip, unmasked: unmasked)
+            } else {
+                visitSubviews(of: view, walk: walk, clip: clip, unmasked: unmasked)
             }
             return
         }
-
-        let classKind = Self.kind(of: view)
         if classKind == .grey {
             add(walk, .grey, rect)
             return
@@ -320,6 +324,11 @@ final class ReplayCapture: NSObject {
             add(walk, .box, rect, bg: bg, r: radius(of: view))
         }
         visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
+    }
+
+    /// True for a view that is one node by itself: what is inside it is never looked at.
+    private static func isLeaf(_ view: UIView) -> Bool {
+        view is UITextField || view is UITextView || view is UILabel || view is UIImageView
     }
 
     /// The window area `view` and everything visible in it covers. A subview may stick out of its parent, or the
@@ -473,6 +482,8 @@ final class ReplayCapture: NSObject {
 /// A gesture recognizer that only watches: it notes where a short touch (a tap) began and then fails, so it never
 /// takes a touch from the app, never delays one and can't be prevented by or prevent another gesture.
 final class TapObserver: UIGestureRecognizer {
+    /// Reads the screen of the touched window as the finger goes down; tests pass their own.
+    var readScreen: (UIWindow?) -> ReplaySnapshot? = { ReplayCapture.shared.screenForTap(in: $0) }
     /// Where the first finger went down, in window points; nil when no touch is being watched.
     private var start: CGPoint?
     /// When it went down (ms epoch), and the screen at that moment (nil: nothing is being recorded).
@@ -485,7 +496,7 @@ final class TapObserver: UIGestureRecognizer {
         if start == nil, let touch = touches.first {
             start = touch.location(in: nil)
             startedAt = Int64(Date().timeIntervalSince1970 * 1000)
-            screen = ReplayCapture.shared.screenForTap()
+            screen = readScreen(view as? UIWindow)
         }
     }
 
