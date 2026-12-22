@@ -113,7 +113,8 @@ extension ReplayCapture {
         let made = walk.drawing ?? drawing
         walk.drawing = nil
         let read = !walk.full && !made.late && made.marks.count <= Self.maxMarks
-        let inside = read ? Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk) : ([], [])
+        var inside: (kept: [ReplayNode], all: [ReplayNode]) = (kept: [], all: [])
+        if read { inside = Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk) }
         guard read, drawing.start + 1 + inside.kept.count < Self.maxNodes else {
             walk.nodes.removeSubrange(drawing.start...)
             walk.unseen.removeSubrange(unseen...)
@@ -122,7 +123,8 @@ extension ReplayCapture {
         }
         walk.nodes.replaceSubrange((drawing.start + 1)..., with: inside.kept)
         // No tap on anything grey, also when it isn't sent.
-        walk.unseen += inside.all.filter { $0.kind == .grey || $0.kind == .secure }
+        let dropped: [ReplayNode] = inside.all.filter { $0.kind == .grey || $0.kind == .secure }
+        walk.unseen.append(contentsOf: dropped)
         walk.done.append(ReplayOutline(
             area: walk.nodes[drawing.start], nodes: inside.kept, unknown: made.unknown.map { Self.node(.grey, $0) },
             judged: inside.all))
@@ -233,16 +235,21 @@ extension ReplayCapture {
     static func hide(_ secret: [PrivatePlace], in walk: Walk) {
         let (kept, gone) = without(secret, walk.nodes)
         walk.nodes = kept + outermost(secret).map { grey($0, in: walk) }
-        walk.unseen += gone.filter { $0.kind == .grey || $0.kind == .secure }
+        let dropped: [ReplayNode] = gone.filter { $0.kind == .grey || $0.kind == .secure }
+        walk.unseen.append(contentsOf: dropped)
     }
 
     /// `secret` without the places that lie in another one: that there is one inside may tell what was chosen.
     private static func outermost(_ secret: [PrivatePlace]) -> [PrivatePlace] {
-        secret.enumerated().filter { i, place in
-            !secret.enumerated().contains { j, other in
-                j != i && other.shows.contains(place.shows) && (other.shows != place.shows || j < i)
+        var out: [PrivatePlace] = []
+        for (i, place) in secret.enumerated() {
+            var inside = false
+            for (j, other) in secret.enumerated() where j != i && other.shows.contains(place.shows) {
+                if other.shows != place.shows || j < i { inside = true }
             }
-        }.map { $0.element }
+            if !inside { out.append(place) }
+        }
+        return out
     }
 
     /// The grey box of a private place, on the grid: it may be as wide as one text.
@@ -267,7 +274,7 @@ extension ReplayCapture {
         for n in nodes {
             let box = rect(n.real)
             // A field is drawn at its top, also when only its bottom shows.
-            let field = n.kind == .input || n.kind == .secure ? rect(n.uncut ?? n.real) : nil
+            let field: CGRect? = n.kind == .input || n.kind == .secure ? rect(n.uncut ?? n.real) : nil
             let hidden = secret.contains { place in
                 if box.intersects(place.shows) {
                     return n.kind != .grey || box == place.shows || !box.contains(place.shows)
