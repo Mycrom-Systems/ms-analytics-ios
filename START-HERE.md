@@ -10,7 +10,7 @@ do the same, keep them in step.
 
 ## Layout
 - `Sources/MetricSenseiAnalytics/`: `Analytics.swift` (public API, events, opt-out, wiring), `Replay.swift`
-  (replay logic, no UIKit: settings, consent, sampling, chunks, upload), `ReplayPrivacy.swift` (keypad
+  (replay logic, no UIKit: settings, consent, sampling, chunks, upload), `ReplaySwiftUI.swift` (SwiftUI outlines, `.msPrivate()`, `.msUnmask()`), `ReplayPrivacy.swift` (keypad
   detection, which taps are kept), `ReplayCapture.swift` (iOS only: the UIView walk, masking, keyboard, taps), `PrivacyInfo.xcprivacy`.
 - `Tests/MetricSenseiAnalyticsTests/`: `AnalyticsTests.swift`, `ReplayTests.swift` (port of React Native's
   replay tests), `Resources/hash_vectors.json` and `tap_vectors.json` (copies of the files in ms-analytics

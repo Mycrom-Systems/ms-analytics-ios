@@ -112,7 +112,9 @@ public final class Analytics: @unchecked Sendable {
         self.observesApp = observeApp
         self.replay = ReplayController(deps: ReplayDependencies(
             clock: { Int64((Date().timeIntervalSince1970 * 1000).rounded()) },
-            capture: { [weak self] maskText, done in self?.captureScreen(maskText: maskText, done: done) },
+            capture: { [weak self] maskText, outlines, done in
+                self?.captureScreen(maskText: maskText, outlines: outlines, done: done)
+            },
             send: { [weak self] url, body, done in self?.postReplay(url: url, body: body, done: done) },
             session: { [weak self] in
                 guard let self = self else { return (sid: "", vid: "") }
@@ -389,7 +391,7 @@ public final class Analytics: @unchecked Sendable {
         }
         let body: [String: Any] = [
             "v": 1, "site": siteId, "app": appId, "b": b, "sid": sid, "vid": vid, "ev": ev,
-            "os": "iOS", "lang": Locale.preferredLanguages.first ?? "", "sv": "1.5.0",
+            "os": "iOS", "lang": Locale.preferredLanguages.first ?? "", "sv": "1.6.0",
         ]
         guard JSONSerialization.isValidJSONObject(body), let data = try? JSONSerialization.data(withJSONObject: body)
         else {
@@ -587,10 +589,12 @@ public final class Analytics: @unchecked Sendable {
     }
 
     /// Replay's capture: reads the screen on the main thread and hands the snapshot back on `queue`.
-    private func captureScreen(maskText: Bool, done: @escaping (ReplaySnapshot?) -> Void) {
+    private func captureScreen(
+        maskText: Bool, outlines: Bool, done: @escaping (ReplaySnapshot?) -> Void
+    ) {
         #if canImport(UIKit) && os(iOS)
         DispatchQueue.main.async { [weak self] in
-            let snapshot = ReplayCapture.shared.snapshot(maskText: maskText)
+            let snapshot = ReplayCapture.shared.snapshot(maskText: maskText, outlines: outlines)
             self?.queue.async { done(snapshot) }
         }
         #else
@@ -627,7 +631,7 @@ public final class Analytics: @unchecked Sendable {
         reportsLeft -= 1
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let body: [String: Any] = [
-            "v": 1, "src": "ios", "sv": "1.5.0", "where": step, "name": name, "msg": message, "site": siteId,
+            "v": 1, "src": "ios", "sv": "1.6.0", "where": step, "name": name, "msg": message, "site": siteId,
             "os": "iOS \(v.majorVersion).\(v.minorVersion)",
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
