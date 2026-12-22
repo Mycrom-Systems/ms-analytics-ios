@@ -194,7 +194,7 @@ final class ReplayTests: XCTestCase {
         run(5)
         replay.applySettings(nil)
         XCTAssertNil(prefs.settings)
-        XCTAssertEqual(prefs.settingsSaves, 1)
+        XCTAssertEqual(prefs.settingsSaves, 2) // on, then off
         run(20)
         XCTAssertTrue(sent.isEmpty)
         let onRaw: [String: Any] = ["on": true, "sample": 100, "maskText": false]

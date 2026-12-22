@@ -320,7 +320,9 @@ final class AnalyticsTests: XCTestCase {
         flushAndWait(a)
         let on = ReplaySettings(on: true, sample: 25, maskText: false)
         XCTAssertEqual(a.replaySettings, on)
-        XCTAssertEqual(makeSDK(defaults: defaults).replaySettings, on, "kept for the next launch")
+        XCTAssertEqual(
+            makeSDK(defaults: defaults).replaySettings, ReplaySettings(on: true, sample: 25, maskText: true),
+            "kept for the next launch, with text hidden until the site answers")
 
         StubProtocol.reset(status: 202)
         a.screen("Next")
