@@ -20,7 +20,7 @@ private struct Form1: View {
             Image(systemName: "star.fill")
             Circle().stroke(Color.red).frame(width: 30, height: 30)
             TextField("Placeholder", text: $name)
-            TextField("Multi", text: $name, axis: .vertical)
+            if #available(iOS 16.0, *) { TextField("Multi", text: $name, axis: .vertical) }
             SecureField("Pin", text: $pin)
             Toggle("Notify me", isOn: $on)
             Divider()
