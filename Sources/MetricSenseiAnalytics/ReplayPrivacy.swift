@@ -108,12 +108,9 @@ enum ReplayPrivacy {
         guard screen.whole, let nodes = hideKeypads(screen.nodes + screen.unseen), tapAllowed(nodes, x: x, y: y)
         else { return false }
         return screen.outlines.allSatisfy { o in
-            guard covers(o.area, x, y) else { return true }
             // By where things really are: what an outline adds to their sides isn't theirs.
-            let hit = o.nodes.filter { n in
-                let at = n.real
-                return x >= at[0] && x <= at[0] + at[2] && y >= at[1] && y <= at[1] + at[3]
-            }
+            guard isOn(o.area, x, y) else { return true }
+            let hit = o.nodes.filter { isOn($0, x, y) }
             guard let front = hit.last, max(front.h, front.uncut?[3] ?? 0) <= rowHeight else { return false }
             return o.unknown.allSatisfy { u in
                 // A key drawn at its edge reaches further than what is drawn. Close to it a tap is kept only when it
@@ -123,6 +120,12 @@ enum ReplayPrivacy {
                     || hit.contains { !covers($0, u.x + u.w / 2, u.y + u.h / 2) }
             }
         }
+    }
+
+    /// True when (x, y) is on `n` where it really is.
+    private static func isOn(_ n: ReplayNode, _ x: Double, _ y: Double) -> Bool {
+        let at = n.real
+        return x >= at[0] && x <= at[0] + at[2] && y >= at[1] && y <= at[1] + at[3]
     }
 
     /// True when (x, y) is on `n`, or at most `margin` points from it.

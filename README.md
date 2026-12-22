@@ -109,7 +109,7 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 ### Outlines of SwiftUI screens
 With "Show SwiftUI and Compose screens" on (off by default), a SwiftUI screen is recorded as bars where its texts are,
 and boxes for its buttons, pictures and fields. What leaves the phone:
-- A text is a bar. The left and right of bars, buttons and pictures are rounded outwards, so a width doesn't give the
+- A text is a bar. The left and right of bars, boxes and pictures are rounded outwards, so a width doesn't give the
   words away. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
   the words you write there, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
   site's "mask all text" setting overrides it.

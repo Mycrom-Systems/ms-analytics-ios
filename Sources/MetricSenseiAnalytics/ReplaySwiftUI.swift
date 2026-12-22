@@ -99,7 +99,9 @@ extension ReplayCapture {
         let visits = walk.visits
         let unseen = walk.unseen.count
         let began = Self.outlineClock()
-        let drawing = OutlineDrawing(start: walk.nodes.count, area: rect, until: began + walk.outlineLeft)
+        // An area may be as wide as the one text in it.
+        let area = Self.onGrid(rect, in: walk.window.bounds)
+        let drawing = OutlineDrawing(start: walk.nodes.count, area: area, until: began + walk.outlineLeft)
         walk.drawing = drawing
         defer { walk.outlineLeft -= Self.outlineClock() - began }
         // The area's own background first; it isn't something the outline shows.
@@ -108,7 +110,7 @@ extension ReplayCapture {
         visitSublayers(of: host.layer, in: host, walk: walk, clip: host.clipsToBounds ? rect : clip, unmasked: unmasked)
         let made = walk.drawing ?? drawing
         walk.drawing = nil
-        let inside = Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), maskText: walk.maskText)
+        let inside = Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), walk: walk)
         guard !walk.full, !made.late, drawing.start + 1 + inside.count < Self.maxNodes else {
             walk.nodes.removeSubrange(drawing.start...)
             walk.unseen.removeSubrange(unseen...)
@@ -204,11 +206,11 @@ extension ReplayCapture {
         if Double(whole.height) > ReplayPrivacy.rowHeight { walk.drawing?.unknown.append(rect) }
     }
 
-    /// `rect` with its left and right moved out to the grid, but not out of `area`: a text's width, or that of a button
+    /// `rect` with its left and right moved out to the grid, but not out of `window`: a text's width, or that of a button
     /// around it, would give the text away. Where it really is stays in `uncut`, which is never sent.
-    static func onGrid(_ rect: CGRect, in area: CGRect) -> CGRect {
-        let left = max((rect.minX / barStep).rounded(.down) * barStep, min(area.minX, rect.minX))
-        let right = min((rect.maxX / barStep).rounded(.up) * barStep, max(area.maxX, rect.maxX))
+    static func onGrid(_ rect: CGRect, in window: CGRect) -> CGRect {
+        let left = max((rect.minX / barStep).rounded(.down) * barStep, min(window.minX, rect.minX))
+        let right = min((rect.maxX / barStep).rounded(.up) * barStep, max(window.maxX, rect.maxX))
         return CGRect(x: left, y: rect.minY, width: right - left, height: rect.height)
     }
 
@@ -222,12 +224,20 @@ extension ReplayCapture {
 
     /// Hides the `secret` places, marked `.msPrivate()`: one grey box on top of each, and nothing of what is there.
     static func hide(_ secret: [PrivatePlace], in walk: Walk) {
-        walk.nodes = without(secret, walk.nodes) + secret.map { node(.grey, $0.shows) }
+        walk.nodes = without(secret, walk.nodes) + secret.map { grey($0, in: walk) }
     }
 
-    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind the whole of it stays only when it is
-    /// bigger, all of it, and also behind something else that shows: otherwise it is the private view's own background, whose
-    /// colour may tell what was chosen.
+    /// The grey box of a private place, on the grid: it may be as wide as one text.
+    private static func grey(_ place: PrivatePlace, in walk: Walk) -> ReplayNode {
+        var box = node(.grey, onGrid(place.shows, in: walk.window.bounds))
+        let at = place.shows
+        box.uncut = [Double(at.minX), Double(at.minY), Double(at.width), Double(at.height)]
+        return box
+    }
+
+    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind the whole of
+    /// it stays only when it is bigger, all of it, and also behind something else that shows: otherwise it is the private
+    /// view's own background, whose colour may tell what was chosen.
     private static func without(_ secret: [PrivatePlace], _ nodes: [ReplayNode]) -> [ReplayNode] {
         if secret.isEmpty { return nodes }
         /// The rectangle of `box` (left, top, width, height).
@@ -240,7 +250,8 @@ extension ReplayCapture {
                 if !box.intersects(place.shows) { return true }
                 if n.kind == .grey { return box != place.shows } // the same place again is one box
                 return n.kind == .box && all.contains(place.whole)
-                    && all.width * all.height > place.whole.width * place.whole.height + 1 && others.contains { box.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
+                    && all.width * all.height > place.whole.width * place.whole.height + 1
+                    && others.contains { box.contains(middle($0)) }
             }
         }
     }
@@ -248,20 +259,26 @@ extension ReplayCapture {
     /// `nodes` with every private place replaced by one grey box on top, and the app's fixed words where it gave them
     /// (never when the site hides text).
     private static func applying(
-        _ marks: [(words: String?, place: PrivatePlace)], to nodes: [ReplayNode], maskText: Bool
+        _ marks: [(words: String?, place: PrivatePlace)], to nodes: [ReplayNode], walk: Walk
     ) -> [ReplayNode] {
         var out = nodes
         let shown = marks.filter { !$0.place.shows.isNull && !$0.place.shows.isEmpty }
         let secret = shown.filter { $0.words == nil }.map { $0.place }
-        for mark in shown where !maskText {
+        for mark in shown where !walk.maskText {
             guard let words = mark.words else { continue }
             let rect = mark.place.shows
-            out.removeAll { $0.kind == .text && rect.contains(CGPoint(x: $0.real[0] + $0.real[2] / 2, y: $0.real[1] + $0.real[3] / 2)) }
+            out.removeAll { $0.kind == .text && rect.contains(middle($0)) }
             var text = node(.text, rect)
             text.tx = ReplayController.cut(words, maxText)
             out.append(text)
         }
-        return without(secret, out) + secret.map { node(.grey, $0.shows) }
+        return without(secret, out) + secret.map { grey($0, in: walk) }
+    }
+
+    /// The middle of `n` where it really is.
+    private static func middle(_ n: ReplayNode) -> CGPoint {
+        let at = n.real
+        return CGPoint(x: at[0] + at[2] / 2, y: at[1] + at[3] / 2)
     }
 
     /// One node of `kind` at `rect`.

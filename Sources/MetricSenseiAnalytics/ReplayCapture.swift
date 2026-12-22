@@ -421,8 +421,8 @@ final class ReplayCapture: NSObject {
         if (unseen ? walk.unseen : walk.nodes).count >= Self.maxNodes { return }
         let real = rect
         var rect = rect
-        if let area = walk.drawing?.area, !unseen, tx == nil, [.box, .text, .image].contains(kind) {
-            rect = Self.onGrid(real, in: area)
+        if walk.drawing != nil, !unseen, tx == nil, [.box, .text, .image, .grey].contains(kind) {
+            rect = Self.onGrid(real, in: walk.window.bounds)
         }
         var node = ReplayNode(
             kind: kind, x: Double(rect.minX), y: Double(rect.minY), w: Double(rect.width), h: Double(rect.height))

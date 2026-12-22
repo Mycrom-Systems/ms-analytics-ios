@@ -162,9 +162,21 @@ final class ReplaySwiftUITests: XCTestCase {
         let screen = read(VStack(spacing: 20) {
             Text("$1,234").font(.system(size: 50))
             Button("$1,234.56") {}.buttonStyle(.borderedProminent)
+            Text("$1,234.56").msPrivate()
         })
-        XCTAssertGreaterThanOrEqual(inside(screen).count, 3)
-        for n in inside(screen) {
+        XCTAssertGreaterThanOrEqual(inside(screen).count, 4)
+        XCTAssertEqual(inside(screen).filter { $0.kind == .grey }.count, 1)
+        // An area no wider than its text doesn't tell either.
+        let small = UIHostingController(rootView: Text("$1,234.56"))
+        let holder = UIViewController()
+        holder.addChild(small)
+        holder.view.addSubview(small.view)
+        small.view.frame = CGRect(x: 21, y: 300, width: 83, height: 40)
+        window.rootViewController = holder
+        settle()
+        let area = again()
+        XCTAssertEqual(area.outlines.count, 1)
+        for n in inside(screen) + inside(area) + area.nodes.filter({ $0.y == 300 }) {
             XCTAssertEqual(n.x.truncatingRemainder(dividingBy: 16), 0, "\(n)")
             XCTAssertEqual((n.x + n.w).truncatingRemainder(dividingBy: 16), 0, "\(n)")
         }
