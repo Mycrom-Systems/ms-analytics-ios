@@ -109,12 +109,18 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 ### Outlines of SwiftUI screens
 With "Show SwiftUI and Compose screens" on (off by default), a SwiftUI screen is recorded as bars where its texts are,
 and boxes for its buttons, pictures and fields. What leaves the phone:
-- A text is a bar with its width rounded up. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
+- A text is a bar whose two ends are rounded outwards. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
   the words you write there, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
   site's "mask all text" setting overrides it.
-- A field someone types in is one empty box, the same empty or full.
-- `.msPrivate()` hides a view and everything in it: one grey box, no tap recorded.
-- A screen that can't be read whole, or not fast enough (8 thousandths of a second), is one grey box that time.
+- A field someone types in is one empty box as wide as the SwiftUI area, the same empty or full. What stands beside or
+  under a field that grows still moves with it: mark such a field and what is around it private.
+- `.msPrivate()` hides a view and everything in it, also while the area is grey: one grey box, no tap recorded, and
+  nothing of what is in it is kept, its own background colour included.
+- Fill colours are sent. So a checkbox you draw yourself shows if it is ticked, a progress bar how far it is, and
+  boxes for a code how many there are. Mark those private when that is personal.
+- A tap is kept only on a text, button, row or picture up to 72 points high. Anything drawn higher could be a keypad.
+- A screen that can't be read whole, or not fast enough (8 thousandths of a second for all of it), is one grey box that
+  time.
 
 ```swift
 Text("Checkout").msUnmask("Checkout")
@@ -122,8 +128,9 @@ PinPad().msPrivate()
 ```
 
 An outline still shows how a screen is laid out, how many rows a list has and where someone tapped. So mark these
-private: PIN pads and code entry (always, above all one drawn on a `Canvas`), card and health details, and screens
-where the choice itself is personal. Name screens yourself with fixed words: never put a name, message or account
+private: PIN pads and code entry, always, card and health details, and screens where the choice itself is personal. The
+PIN pads listed above as not found (keys in a ring, shifted rows, fewer than seven keys on screen) were safe while
+SwiftUI was one grey box; in an outline taps on their keys are recorded unless you mark them. Name screens yourself with fixed words: never put a name, message or account
 detail in a screen name.
 
 ### What to declare in the App Store privacy label

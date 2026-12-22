@@ -13,7 +13,7 @@
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
 //   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
 //   - SwiftUI: a hosting view's area is one grey box, with the UIKit views inside it (a TextField's UITextField, a
-//     map, a web view) drawn on top with their own kinds. When the site turned on outlines for the app,
+//     map, a web view) drawn on top with their own kinds, except where `.msPrivate()` hides them. When the site turned on outlines for the app,
 //     ReplaySwiftUI.swift shows where its texts, pictures and boxes are instead. SwiftUI's accessibility tree is
 //     never read: that would make SwiftUI build it on every capture (once a second), which is not cheap.
 //   - When the walk is stopped by a limit, the frame is one grey box: what wasn't looked at may be private.
@@ -108,8 +108,14 @@ final class ReplayCapture: NSObject {
         let maskText: Bool
         /// True when SwiftUI areas are shown as outlines.
         let outlines: Bool
-        /// The outline being made, while the walk is in a SwiftUI area (ReplayOutline.swift).
+        /// The outline being made, while the walk is in a SwiftUI area (ReplaySwiftUI.swift).
         var drawing: OutlineDrawing?
+        /// The seconds this capture's outlines may still take.
+        var outlineLeft = ReplayCapture.outlineSeconds
+        /// True inside a SwiftUI area that is one grey box: nothing in it is outlined after all.
+        var inGreyArea = false
+        /// The places marked `.msPrivate()` that were found outside outlines.
+        var secret: [CGRect] = []
         /// The outlines made so far.
         var done: [ReplayOutline] = []
 
@@ -256,8 +262,14 @@ final class ReplayCapture: NSObject {
         if let until = walk.drawing?.until, Self.outlineClock() > until { walk.drawing?.late = true }
         if view.isHidden || view.alpha < 0.01 { return }
         if let mark = view as? ReplayMark {
-            // Hides nothing by itself in a grey area; an outline uses it when it is finished.
-            walk.drawing?.marks.append((mark.words, view.convert(view.bounds, to: walk.window).intersection(clip)))
+            let place = view.convert(view.bounds, to: walk.window).intersection(clip)
+            if walk.drawing != nil {
+                walk.drawing?.marks.append((mark.words, place)) // used when the outline is finished
+            } else if mark.words == nil, !place.isNull, !place.isEmpty {
+                // It lies on top of what it hides, so that was added already. A grey area hides it again when it is done.
+                Self.hide([place], in: walk)
+                walk.secret.append(place)
+            }
             return
         }
         if Self.isPrivate(view) {
@@ -288,14 +300,15 @@ final class ReplayCapture: NSObject {
         // walking into a field would reach the label that shows what was typed.
         if let field = view as? UITextField {
             // Anything typed (and the placeholder) is never sent, whatever the marker says.
-            add(walk, field.isSecureTextEntry ? .secure : .input, fieldRect(rect, walk), bg: colour(of: view), r: radius(of: view))
+            let place = fieldRect(rect, full, walk, oneLine: true)
+            add(walk, field.isSecureTextEntry ? .secure : .input, place, bg: colour(of: view), r: radius(of: view))
             return
         }
         if let textView = view as? UITextView {
             if textView.isSecureTextEntry {
-                add(walk, .secure, rect, bg: colour(of: view))
+                add(walk, .secure, fieldRect(rect, full, walk, oneLine: false), bg: colour(of: view))
             } else if textView.isEditable {
-                add(walk, .input, rect, bg: colour(of: view))
+                add(walk, .input, fieldRect(rect, full, walk, oneLine: false), bg: colour(of: view))
             } else {
                 let text: String? = unmasked && !walk.maskText ? textView.text : nil
                 add(walk, .text, rect, of: full, bg: colour(of: view), fg: hex(textView.textColor, for: view),
@@ -313,9 +326,15 @@ final class ReplayCapture: NSObject {
             return
         }
         if classKind == .swiftUIHost {
-            if walk.outlines, outline(view, walk: walk, rect: rect, clip: clip, unmasked: unmasked) { return }
+            let outer = walk.inGreyArea
+            if walk.outlines, !outer, outline(view, walk: walk, rect: rect, clip: clip, unmasked: unmasked) { return }
+            let found = walk.secret.count
+            walk.inGreyArea = true
             add(walk, .grey, rect)
             visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
+            walk.inGreyArea = outer
+            // Once more, for anything SwiftUI put above a mark.
+            if walk.secret.count > found { Self.hide(Array(walk.secret[found...]), in: walk) }
             return
         }
         if classKind == .swiftUIPrivate {
@@ -377,12 +396,11 @@ final class ReplayCapture: NSObject {
         return area
     }
 
-    /// Where a one-line field is shown. SwiftUI makes a field a point or so higher once something is typed, so in an
-    /// outline its height is rounded up around its middle: it then looks the same empty and full.
-    private func fieldRect(_ rect: CGRect, _ walk: Walk) -> CGRect {
-        if walk.drawing == nil { return rect }
-        let height = (rect.height / 12).rounded(.up) * 12
-        return CGRect(x: rect.minX, y: rect.midY.rounded() - height / 2, width: rect.width, height: height)
+    /// Where a field that shows at `rect` and is `whole` in all is drawn: there, or in an outline a box that looks the same
+    /// empty and full.
+    private func fieldRect(_ rect: CGRect, _ whole: CGRect, _ walk: Walk, oneLine: Bool) -> CGRect {
+        guard let drawing = walk.drawing else { return rect }
+        return Self.fieldRect(whole, in: drawing.area, oneLine: oneLine)
     }
 
     /// Visits `view`'s subviews in drawing order, stopping at the caps.

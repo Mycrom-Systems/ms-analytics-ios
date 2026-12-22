@@ -79,6 +79,10 @@ enum ReplayPrivacy {
         }
     }
 
+    /// The highest thing in an outline a tap is kept on, in points: a key, a button or a row of a list. Anything higher
+    /// could be a keypad drawn as one thing.
+    static let rowHeight = 72.0
+
     /// `nodes` with every keypad replaced by one grey box, on top. The same list when there is none. Nil when there was
     /// too much to search: a keypad may be there, so the screen must be treated as one that couldn't be read whole.
     static func hideKeypads(_ nodes: [ReplayNode]) -> [ReplayNode]? {
@@ -98,15 +102,16 @@ enum ReplayPrivacy {
     }
 
     /// True when a tap at (x, y) may be kept, given `screen` as it was when the finger went down. False when it was
-    /// cut short, on anything grey, and in an outlined area where the tap meets nothing the outline shows or something
-    /// it can't tell: what is drawn there could be a keypad.
+    /// cut short, on anything grey, and in an outlined area where the front thing under the finger isn't known or is
+    /// higher than a key or a row: what is drawn there could be a keypad.
     static func tapAllowed(_ screen: ReplaySnapshot, x: Double, y: Double) -> Bool {
         guard screen.whole, let nodes = hideKeypads(screen.nodes + screen.unseen), tapAllowed(nodes, x: x, y: y)
         else { return false }
         return screen.outlines.allSatisfy { o in
             guard covers(o.area, x, y) else { return true }
             let hit = o.nodes.filter { covers($0, x, y) }
-            return !hit.isEmpty && o.unknown.allSatisfy { u in
+            guard let front = hit.last, max(front.h, front.uncut?[3] ?? 0) <= rowHeight else { return false }
+            return o.unknown.allSatisfy { u in
                 // A key drawn at its edge reaches further than what is drawn. Close to it a tap is kept only when it
                 // is on something of its own, not on the background they share.
                 if covers(u, x, y) { return false }

@@ -533,6 +533,41 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((sent[0].body["taps"] as? [[String: Any]])?.map { $0["x"] as? Double }, [200])
     }
 
+    /// A screen that is one outline of a button.
+    private func outlined() -> ReplaySnapshot {
+        let area = ReplayNode(kind: .box, x: 0, y: 0, w: 390, h: 844)
+        var key = ReplayNode(kind: .text, x: 80, y: 80, w: 64, h: 40)
+        key.uncut = [81, 80, Double(50 + captures), 40]
+        return ReplaySnapshot(
+            nodes: [area, key], width: 390, height: 844,
+            outlines: [ReplayOutline(area: area, nodes: [key], unknown: [])])
+    }
+
+    func testAnOutlineAndItsTapsAreMarkedAndStopWithTheSettingAndTheSite() {
+        let on: [String: Any] = ["on": true, "sample": 100, "maskText": false, "outlines": true]
+        replay = make(Self.on, consent: true)
+        frame = { [unowned self] in self.outlined() }
+        run(1) // the setting is off: such a frame isn't kept
+        replay.applySettings(on)
+        run(3) // where a hidden text really ends changes each time, and makes no new frame
+        replay.addTap(x: 100, y: 100, at: now, screen: outlined())
+        replay.addTap(x: 200, y: 400, at: now, screen: outlined()) // on nothing the outline shows
+        replay.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])
+        replay.addTap(x: 101, y: 100, at: now, screen: outlined())
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(frames(sent[0].body).map { $0["ol"] as? Int }, [1])
+        let taps = sent[0].body["taps"] as? [[String: Any]]
+        XCTAssertEqual(taps?.map { $0["x"] as? Double }, [100])
+        XCTAssertEqual(taps?.map { $0["ol"] as? Int }, [1])
+        // Another site: outlines and text wait for its own answer.
+        replay.applySettings(on)
+        replay.configure(site: "MS-APP00002", app: "com.acme.shop", host: "https://h")
+        run(2)
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
+    }
+
     func testAScreenWithTooMuchToLookThroughForKeypadsIsGreyAndKeepsNoTap() {
         // Labels in no order at all: every row asks for another grid, the most work there is.
         var seed = 7

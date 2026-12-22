@@ -127,6 +127,13 @@ struct ReplayNode: Equatable {
     /// away has the size of the others here.
     var uncut: [Double]? = nil
 
+    /// The node without what is never sent, so a frame isn't new because of it.
+    var sent: ReplayNode {
+        var node = self
+        node.uncut = nil
+        return node
+    }
+
     /// The node as the JSON object the contract describes (only the fields it has).
     var json: [String: Any] {
         var o: [String: Any] = ["k": kind.rawValue, "x": x, "y": y, "w": w, "h": h]
@@ -387,7 +394,12 @@ final class ReplayController {
     /// Sets (or changes) the site, app and host. A different site or app drops what was recorded for the old one.
     func configure(site: String, app: String, host: String) {
         if !self.site.isEmpty && (site != self.site || app != self.app) { drop() }
-        if site != self.site { answered = false }
+        if site != self.site {
+            // The old site's settings don't say what this one shows.
+            answered = false
+            settings?.maskText = true
+            settings?.outlines = false
+        }
         self.site = site
         self.app = app
         endpoint = URL(string: host + "/v1/app/replay")
@@ -453,13 +465,18 @@ final class ReplayController {
     /// moment. Kept only while a chunk is being recorded and only when it can't give away what was typed: a tap on
     /// anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
     func addTap(x: Double, y: Double, at: Int64, screen: ReplaySnapshot) {
-        guard answered, ReplayPrivacy.tapAllowed(screen, x: x, y: y) else { return }
+        let outlined = !screen.outlines.isEmpty
+        guard answered, !outlined || settings?.outlines == true, ReplayPrivacy.tapAllowed(screen, x: x, y: y)
+        else { return }
         guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
         guard self.open === open, open.taps.count < Self.maxTaps else { return }
         // A tap from before this recording began belongs to no chunk of it.
         guard let start = recording?.st, at >= start else { return }
-        open.taps.append(["at": at, "x": px, "y": py])
+        var tap: [String: Any] = ["at": at, "x": px, "y": py]
+        // Marks a tap judged by an outline: its frame may be in an earlier chunk.
+        if outlined { tap["ol"] = 1 }
+        open.taps.append(tap)
     }
 
     /// The timer's step (about once a second): closes a chunk that is due, uploads what may be uploaded, then asks
@@ -532,10 +549,12 @@ final class ReplayController {
     /// withdrawn, opted out, reset) or recording isn't allowed any more; skipped when nothing changed.
     private func addSnapshot(_ snapshot: ReplaySnapshot?, generation gen: Int) {
         guard let snapshot = snapshot, gen == generation, recordingNow(), let s = settings else { return }
+        if !snapshot.outlines.isEmpty && !s.outlines { return } // switched off meanwhile
         if snapshot.width > 0 && snapshot.height > 0 { setScreenSize(width: snapshot.width, height: snapshot.height) }
         // Too much on it to look for keypads: one grey box, like a screen that was cut short.
-        let nodes = ReplayPrivacy.hideKeypads(Self.clean(snapshot.nodes, maskText: s.maskText))
+        let shown = ReplayPrivacy.hideKeypads(Self.clean(snapshot.nodes, maskText: s.maskText))
             ?? [ReplayNode(kind: .grey, x: 0, y: 0, w: snapshot.width, h: snapshot.height)]
+        let nodes = shown.map { $0.sent }
         if lastScreen == screenName && lastNodes == nodes { return }
         lastScreen = screenName
         lastNodes = nodes

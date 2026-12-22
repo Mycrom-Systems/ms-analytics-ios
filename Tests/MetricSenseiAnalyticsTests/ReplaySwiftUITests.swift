@@ -50,6 +50,30 @@ private struct DrawnKey: UIViewRepresentable {
     func updateUIView(_ view: Drawing, context: Context) {}
 }
 
+/// A form the app wrote in UIKit, shown in SwiftUI: a label marked safe and a field.
+private struct UIKitForm: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let form = UIView()
+        let label = UILabel(frame: CGRect(x: 0, y: 0, width: 200, height: 20))
+        label.text = "Jane Doe"
+        Analytics.unmask(label)
+        let field = UITextField(frame: CGRect(x: 0, y: 30, width: 200, height: 40))
+        field.text = "4111 1111"
+        form.addSubview(label)
+        form.addSubview(field)
+        return form
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
+/// A SwiftUI screen placed in another by UIKit.
+private struct Nested: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        UIHostingController(rootView: VStack { Text("Inner"); UIKitForm().frame(width: 200, height: 80) }).view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 final class ReplaySwiftUITests: XCTestCase {
     private var window: UIWindow!
 
@@ -122,6 +146,27 @@ final class ReplaySwiftUITests: XCTestCase {
         }
     }
 
+    func testABarsEndsDontGiveTheTextsWidthAway() {
+        let screen = read(VStack(alignment: .trailing, spacing: 20) {
+            ForEach(["$1", "$12.50", "$123,456.78"], id: \.self) { Text($0) }
+        }.frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 21))
+        let bars = inside(screen).filter { $0.kind == .text }
+        XCTAssertEqual(bars.count, 3)
+        for bar in bars {
+            XCTAssertEqual(bar.x.truncatingRemainder(dividingBy: 16), 0)
+            XCTAssertEqual((bar.x + bar.w).truncatingRemainder(dividingBy: 16), 0)
+        }
+    }
+
+    func testAFieldThatGrowsWithWhatIsTypedLooksTheSame() {
+        /// The field's box when it holds `value`.
+        func field(_ value: String) -> [ReplayNode] {
+            inside(read(TextField("0", text: .constant(value)).fixedSize())).filter { $0.kind == .input }
+        }
+        XCTAssertEqual(field("1").count, 1)
+        XCTAssertEqual(field("1"), field("1234567890123"))
+    }
+
     func testWordsShowOnlyWhereTheAppWroteThemAndNeverWhenTheSiteHidesText() {
         let view = VStack(spacing: 40) { Text("Your basket").msUnmask("Your basket"); Text("Jane Doe") }
         XCTAssertEqual(inside(read(view)).filter { $0.kind == .text }.map { $0.tx }, [nil, "Your basket"])
@@ -147,6 +192,13 @@ final class ReplaySwiftUITests: XCTestCase {
         let selected = inside(again())
         XCTAssertFalse(selected.contains { $0.kind == .text || $0.kind == .image }, "\(selected)")
         editor?.resignFirstResponder()
+        let line = find(UITextField.self)
+        line?.becomeFirstResponder()
+        line?.selectAll(nil)
+        settle()
+        let marked = inside(again())
+        XCTAssertFalse(marked.contains { $0.kind == .text || $0.kind == .image }, "\(marked)")
+        line?.resignFirstResponder()
     }
 
     func testAPrivatePlaceIsOneGreyBoxAndKeepsNoTap() {
@@ -165,6 +217,74 @@ final class ReplaySwiftUITests: XCTestCase {
         XCTAssertFalse(keepsTap(screen, grey))
         XCTAssertTrue(keepsTap(screen, nodes.first { $0.kind == .text }!))
         XCTAssertTrue(nodes.allSatisfy { $0.tx == nil })
+    }
+
+    func testAPrivateViewsOwnColourIsNeverSentButTheCardsAroundItIs() {
+        /// The outline of a card with an answer whose background says what was chosen.
+        func shown(_ chosen: Bool) -> [ReplayNode] {
+            inside(read(VStack(spacing: 30) {
+                Text("Do you smoke?")
+                Text("Yes").frame(width: 200, height: 60).background(chosen ? Color.green : Color.white).msPrivate()
+            }.padding(30).background(Color.orange)))
+        }
+        XCTAssertEqual(shown(true), shown(false))
+        XCTAssertEqual(shown(true).filter { $0.kind == .box }.count, 1, "\(shown(true))")
+        // Alone at the top its colour reaches under the status bar, so its box is bigger than the view.
+        func top(_ chosen: Bool) -> [ReplayNode] {
+            inside(read(VStack {
+                Text("Yes").frame(maxWidth: .infinity).padding().background(chosen ? Color.green : Color.red).msPrivate()
+                Spacer()
+            }))
+        }
+        XCTAssertEqual(top(true), top(false))
+    }
+
+    func testAPrivateViewIsHiddenInAGreyAreaToo() {
+        /// The kinds inside the grey area, without its own box.
+        func kinds(_ screen: ReplaySnapshot) -> [ReplayNodeKind] { screen.nodes.filter { $0.kind != .box }.map { $0.kind } }
+        read(VStack { UIKitForm().frame(width: 200, height: 80) })
+        XCTAssertEqual(kinds(again(outlines: false)), [.grey, .text, .input])
+        for view in [AnyView(UIKitForm().frame(width: 200, height: 80)), AnyView(Nested().frame(width: 300, height: 200))] {
+            read(view.msPrivate())
+            var screens = [again(outlines: false)]
+            var now = 0.0
+            ReplayCapture.outlineClock = { now += 0.01; return now }
+            screens.append(again())
+            ReplayCapture.outlineClock = { 0 }
+            screens.append(again())
+            for screen in screens {
+                XCTAssertTrue(kinds(screen).allSatisfy { $0 == .grey }, "\(screen.nodes)")
+                XCTAssertTrue(screen.nodes.allSatisfy { $0.tx == nil })
+                XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 440))
+            }
+        }
+    }
+
+    func testNothingInsideAnAreaThatFailedIsOutlinedAfterAll() {
+        read(Nested().frame(width: 300, height: 200))
+        var calls = 0
+        // Too late once, in the outer area; there is time again after it.
+        ReplayCapture.outlineClock = { calls += 1; return calls == 2 ? 1 : 0 }
+        let screen = again()
+        XCTAssertTrue(screen.outlines.isEmpty, "\(screen.nodes)")
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 400))
+    }
+
+    func testAllOutlinesOfACaptureShareOneLimit() {
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        for i in 0..<20 {
+            let cell = UIHostingController(rootView: Text("Row"))
+            cell.view.frame = CGRect(x: 0, y: i * 40, width: 390, height: 40)
+            window.addSubview(cell.view)
+        }
+        settle()
+        XCTAssertEqual(again().outlines.count, 20)
+        var now = 0.0
+        ReplayCapture.outlineClock = { now += 0.0004; return now }
+        let made = again().outlines.count
+        XCTAssertGreaterThan(made, 0)
+        XCTAssertLessThan(made, 20)
     }
 
     func testAPrivateSheetOverARecordedScreenIsGreyFromTheFirstTap() {
@@ -194,6 +314,47 @@ final class ReplaySwiftUITests: XCTestCase {
         }.frame(width: 280, height: 280).background(Color.yellow))
         for y in stride(from: 300.0, through: 540, by: 40) {
             XCTAssertFalse(ReplayPrivacy.tapAllowed(canvas, x: 195, y: y), "\(canvas.outlines)")
+        }
+    }
+
+    func testAnythingDrawnHigherThanALineOfTextKeepsNoTap() {
+        for (width, height) in [(240.0, 320.0), (390, 844), (280, 150), (390, 120), (80, 300)] {
+            let screen = read(Canvas { context, size in
+                context.draw(Text("1 2 3"), at: CGPoint(x: size.width / 2, y: size.height / 2))
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray.opacity(0.2)))
+            }.frame(width: width, height: height).background(Color.yellow).ignoresSafeArea())
+            for dx in [-0.4, 0, 0.4] {
+                for dy in [-0.4, 0, 0.4] {
+                    let (x, y) = (195 + dx * width, 422 + dy * height)
+                    XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: x, y: y), "\(width) x \(height): \(screen.nodes)")
+                }
+            }
+        }
+    }
+
+    func testAPadThatIsOneShapeKeepsNoTap() {
+        let screen = read(Path { path in
+            for i in 0..<9 { path.addEllipse(in: CGRect(x: i % 3 * 80, y: i / 3 * 80, width: 70, height: 70)) }
+        }.fill(Color.gray).frame(width: 240, height: 240))
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 422), "\(screen.nodes)")
+    }
+
+    func testKeysThatArePicturesKeepNoTap() {
+        let screen = read(VStack(spacing: 16) {
+            ForEach(0..<3) { row in
+                HStack(spacing: 16) {
+                    ForEach(1..<4) { column in
+                        Button {} label: {
+                            Image(systemName: "\(row * 3 + column).circle.fill").resizable().frame(width: 64, height: 64)
+                        }
+                    }
+                }
+            }
+        })
+        for x in [115.0, 195, 275] {
+            for y in [340.0, 420, 500] {
+                XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: x, y: y), "\(x) \(y) \(screen.nodes)")
+            }
         }
     }
 

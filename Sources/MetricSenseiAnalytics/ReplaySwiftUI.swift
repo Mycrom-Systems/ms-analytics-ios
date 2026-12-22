@@ -4,12 +4,14 @@
 // SwiftUI draws most of a screen without UIKit views, but everything on the screen is a layer, and a layer's place,
 // background colour, border and corners are public. So this file walks the layers of a SwiftUI area, back to front.
 // It never reads what a layer shows (only that it shows something), its name, a path or an accessibility label:
-//   - A layer with something drawn in it is a bar ("text"), or a picture when it is big and not wide. A bar's width is
-//     rounded up, so it doesn't give the text away. No character is read: words show only where the app wrote them
-//     again with `.msUnmask("...")`.
+//   - A layer with something drawn in it is a bar ("text"), or a picture when it is big and not wide. A bar's two ends
+//     are moved out to a grid, so it doesn't give the text away. No character is read: words show only where the app
+//     wrote them again with `.msUnmask("...")`. Anything drawn that is higher than a line of text could be a keypad, so
+//     no tap on it is kept.
 //   - UIKit views inside SwiftUI follow ReplayCapture.swift's rules before their layers are looked at, so a field
-//     someone types in is one empty box and nothing in it is seen. A switch, slider or picker is one plain box.
-//   - `.msPrivate()` is one grey box, and what is drawn there is left out.
+//     someone types in is one empty box and nothing in it is seen. The box is as wide as the SwiftUI area and always as
+//     high, because a field may grow with what is typed. A switch, slider or picker is one plain box.
+//   - `.msPrivate()` is one grey box, and what is drawn there is left out, also when the area is one grey box itself.
 //   - An area with too much in it, or that takes too long, is one grey box as before.
 
 #if canImport(UIKit) && os(iOS)
@@ -59,6 +61,8 @@ final class ReplayMark: UIView {
 struct OutlineDrawing {
     /// How many nodes the walk had before it.
     let start: Int
+    /// The visible part of the area.
+    let area: CGRect
     /// When it must be finished (`ReplayCapture.outlineClock` seconds).
     let until: CFTimeInterval
     /// The marks found: their words (nil: private) and place.
@@ -70,14 +74,14 @@ struct OutlineDrawing {
 }
 
 extension ReplayCapture {
-    /// The longest one outline may take, in seconds: the main thread belongs to the app.
-    private static let outlineSeconds = 0.008
-    /// A bar's width is rounded up to a multiple of this many points.
+    /// The longest all outlines of one capture may take, in seconds: the main thread belongs to the app.
+    static let outlineSeconds = 0.008
+    /// A bar begins and ends at a multiple of this many points.
     private static let barStep: CGFloat = 16
+    /// How high every field in an outline is, in points.
+    private static let fieldHeight: CGFloat = 48
     /// Something drawn that is higher than this, in points, and not wide, is a picture instead of a text.
     private static let pictureHeight: CGFloat = 44
-    /// Something drawn that is bigger than this both ways, in points, could hold a keypad.
-    private static let canvasSize: CGFloat = 160
     /// The colour of a switch, slider or picker: its own colour could tell what was chosen.
     private static let controlColour = "#e4e8ee"
     /// The time in seconds; tests set their own.
@@ -87,22 +91,22 @@ extension ReplayCapture {
     /// when there is too much in it or it takes too long: the area is then one grey box.
     func outline(_ host: UIView, walk: Walk, rect: CGRect, clip: CGRect, unmasked: Bool) -> Bool {
         let visits = walk.visits
-        let drawing = OutlineDrawing(start: walk.nodes.count, until: Self.outlineClock() + Self.outlineSeconds)
+        let unseen = walk.unseen.count
+        let began = Self.outlineClock()
+        let drawing = OutlineDrawing(start: walk.nodes.count, area: rect, until: began + walk.outlineLeft)
         walk.drawing = drawing
+        defer { walk.outlineLeft -= Self.outlineClock() - began }
         // The area's own background first; it isn't something the outline shows.
         let background = host.layer.backgroundColor.flatMap { hex(UIColor(cgColor: $0), for: host) }
         add(walk, .box, rect, bg: background ?? "#ffffff")
         visitSublayers(of: host.layer, in: host, walk: walk, clip: host.clipsToBounds ? rect : clip, unmasked: unmasked)
         let made = walk.drawing ?? drawing
         walk.drawing = nil
-        guard !walk.full, !made.late else {
-            walk.nodes.removeSubrange(drawing.start...)
-            walk.visits = visits
-            return false
-        }
         let inside = Self.applying(made.marks, to: Array(walk.nodes[(drawing.start + 1)...]), maskText: walk.maskText)
-        guard drawing.start + 1 + inside.count < Self.maxNodes else {
+        guard !walk.full, !made.late, drawing.start + 1 + inside.count < Self.maxNodes else {
             walk.nodes.removeSubrange(drawing.start...)
+            walk.unseen.removeSubrange(unseen...)
+            walk.visits = visits
             return false
         }
         walk.nodes.replaceSubrange((drawing.start + 1)..., with: inside)
@@ -116,10 +120,11 @@ extension ReplayCapture {
         if let label = view as? UILabel {
             let text: String? = unmasked && !walk.maskText ? label.text : nil
             let whole = view.convert(view.bounds, to: walk.window)
-            add(walk, .text, rect, of: whole, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize),
+            // Its real place is kept beside the bar for the keypad search only, never sent.
+            add(walk, .text, text == nil ? Self.bar(rect) : rect, of: whole, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize),
                 tx: text)
         } else if view is UIImageView {
-            add(walk, .image, rect, r: view.layer.cornerRadius > 0 ? Double(view.layer.cornerRadius) : nil)
+            addPicture(walk, rect, of: view.convert(view.bounds, to: walk.window), r: Double(view.layer.cornerRadius))
         } else if view is UIPickerView || (view is UIControl && !(view is UIButton)) {
             add(walk, .box, rect, bg: Self.controlColour, r: 8)
         } else {
@@ -174,20 +179,64 @@ extension ReplayCapture {
             add(walk, .box, rect, of: whole, bg: bg, r: layer.cornerRadius > 0 ? Double(layer.cornerRadius) : nil)
         }
         if layer.contents != nil {
-            let wide = whole.width > 3 * whole.height || whole.width < 0.8 * whole.height
-            if whole.height > Self.pictureHeight && !wide {
-                add(walk, .image, rect)
-                if whole.width > Self.canvasSize && whole.height > Self.canvasSize { walk.drawing?.unknown.append(rect) }
+            if whole.height > Self.pictureHeight && whole.width <= 3 * whole.height {
+                addPicture(walk, rect, of: whole)
             } else {
-                /// `r` with its width rounded up.
-                func bar(_ r: CGRect) -> CGRect {
-                    let width = (r.width / Self.barStep).rounded(.up) * Self.barStep
-                    return CGRect(x: r.minX, y: r.minY, width: width, height: r.height)
-                }
-                add(walk, .text, bar(rect), of: bar(whole))
+                add(walk, .text, Self.bar(rect), of: whole)
+                if Double(whole.height) > ReplayPrivacy.rowHeight { walk.drawing?.unknown.append(rect) }
             }
         } else if bg == nil && !border && !(layer.sublayers ?? []).contains(where: { !$0.bounds.isEmpty }) {
             walk.drawing?.unknown.append(rect)
+        }
+    }
+
+    /// Adds a picture that shows at `rect` and is `whole` in all. It may be one key of a keypad, so it is also a box to
+    /// judge taps by; a picture higher than a key may be a whole keypad.
+    private func addPicture(_ walk: Walk, _ rect: CGRect, of whole: CGRect, r: Double = 0) {
+        add(walk, .image, rect, r: r > 0 ? r : nil)
+        add(walk, .box, rect, of: whole, unseen: true)
+        if Double(whole.height) > ReplayPrivacy.rowHeight { walk.drawing?.unknown.append(rect) }
+    }
+
+    /// `rect` with its left and right moved out to the bars' grid.
+    private static func bar(_ rect: CGRect) -> CGRect {
+        let left = (rect.minX / barStep).rounded(.down) * barStep
+        let right = (rect.maxX / barStep).rounded(.up) * barStep
+        return CGRect(x: left, y: rect.minY, width: right - left, height: rect.height)
+    }
+
+    /// Where the outline shows a field that is at `whole`: as wide as the SwiftUI area and always as high, so it looks the
+    /// same whatever is in it. One line stays around its middle (SwiftUI makes it a point higher once something is
+    /// typed); an editor keeps its top.
+    static func fieldRect(_ whole: CGRect, in area: CGRect, oneLine: Bool) -> CGRect {
+        let top = oneLine ? whole.midY.rounded() - fieldHeight / 2 : whole.minY
+        return CGRect(x: area.minX, y: top, width: area.width, height: fieldHeight)
+    }
+
+    /// Hides the `secret` places, marked `.msPrivate()`: one grey box on top of each, and nothing of what is there.
+    static func hide(_ secret: [CGRect], in walk: Walk) {
+        walk.nodes = without(secret, walk.nodes) + secret.map { node(.grey, $0) }
+    }
+
+    /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind the whole of it stays only when it is
+    /// bigger and also behind something else that shows: otherwise it is the private view's own background, whose
+    /// colour may tell what was chosen.
+    private static func without(_ secret: [CGRect], _ nodes: [ReplayNode]) -> [ReplayNode] {
+        if secret.isEmpty { return nodes }
+        /// Where `n` really is: a text's bar reaches further.
+        func frame(_ n: ReplayNode) -> CGRect {
+            let at = n.uncut ?? [n.x, n.y, n.w, n.h]
+            return CGRect(x: at[0], y: at[1], width: at[2], height: at[3])
+        }
+        let others = nodes.filter { n in n.kind != .box && !secret.contains { frame(n).intersects($0) } }
+        return nodes.filter { n in
+            let box = frame(n)
+            return secret.allSatisfy { place in
+                if !box.intersects(place) { return true }
+                if n.kind == .grey { return box != place } // the same place again is one box
+                return n.kind == .box && box.contains(place) && box.width * box.height > place.width * place.height + 1
+                    && others.contains { box.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
+            }
         }
     }
 
@@ -205,12 +254,7 @@ extension ReplayCapture {
             text.tx = ReplayController.cut(words, maxText)
             out.append(text)
         }
-        // Anything that reaches into a private place goes, except a box behind the whole of it.
-        out.removeAll { n in
-            let frame = CGRect(x: n.x, y: n.y, width: n.w, height: n.h)
-            return secret.contains { frame.intersects($0) && !(n.kind == .box && frame.contains($0)) }
-        }
-        return out + secret.map { node(.grey, $0) }
+        return without(secret, out) + secret.map { node(.grey, $0) }
     }
 
     /// One node of `kind` at `rect`.
