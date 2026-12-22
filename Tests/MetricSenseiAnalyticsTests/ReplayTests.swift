@@ -515,7 +515,7 @@ final class ReplayTests: XCTestCase {
     func testNoTapIsKeptBeforeTheSiteAnsweredInThisRun() {
         // Settings and consent kept from an earlier run: frames are recorded, taps aren't yet.
         replay = ReplayController(deps: ReplayDependencies(
-            clock: { [unowned self] in self.now }, capture: { [unowned self] _, done in done(self.frame()) },
+            clock: { [unowned self] in self.now }, capture: { [unowned self] _, _, done in done(self.frame()) },
             send: { [unowned self] url, body, done in
                 let json = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any]) ?? [:]
                 self.sent.append((url: url, body: json, size: body.count))
