@@ -76,11 +76,14 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - `Analytics.markPrivate(view)`, or an `accessibilityIdentifier` starting `ms-private`, hides a view and everything
   inside it: one grey box, nothing in it is read and no tap on it is recorded. It wins over `unmask`.
 - A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
-  box. Don't rely on that alone. Not found: keys in a ring (a dial) or another uneven layout, fewer than seven
-  digits on screen at once, keys that are images, digits in only two columns that aren't all there, and a pad drawn
-  in layers added to a plain view. Mark every PIN pad private.
-- The same rule makes other grids of buttons or labels in three or more even columns (tables, calendars, tiles) grey
-  when seven or more cells are on screen, and taps on them aren't recorded. That is the safe side.
+  box. Don't rely on that alone. Not found: keys in a ring (a dial), a turned pad, rows shifted sideways or a middle
+  column set lower, fewer than seven keys on screen at once, keys taller than a fifth of the screen, keys that are
+  images, digits with letters of the same size beside them, digits in only two columns that aren't all there, and a
+  pad drawn in layers added to a plain view. Mark every PIN pad private.
+- The same rule makes many ordinary screens grey, in part or as a whole, and no tap on the grey is recorded: a feed with
+  three buttons under each post, a list with three values in a row (name, quantity, price) from about four rows on, a
+  product grid in three columns, wrapped tag chips, tables, calendars, and often a settings list with a label and a
+  value in each row. That is the safe side, but heatmaps of such screens will be nearly empty.
 - A view of the app's own that draws itself (`draw(_:)`) can't be read. No tap is recorded on one that is over 100 x
   100 points and has nothing in it.
 - Text fields and editable text views (`UITextField`, `UITextView`, a `UISearchBar`'s field, SwiftUI's
@@ -98,7 +101,8 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   recorded on a password field, and none until the service has answered in this app run.
 - The screen is read on the main thread at most once a second, and once more at a touch while recording. A read
   looks at no more than 5,000 views (200 characters a text); a screen with more than that, with 400 boxes, or with
-  too many labels in no order to look through for keypads, is one grey box and keeps no tap.
+  too many labels to look through for keypads (about 200 of different widths can be enough), is one grey box and keeps
+  no tap.
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
