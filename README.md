@@ -83,10 +83,9 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   can never be unmasked.
 - Images are placeholder boxes. Web views, maps, camera previews, video, GPU views, system sheets (payment, share)
   and the on-screen keyboard are plain grey boxes.
-- SwiftUI: SwiftUI draws its views through private layers that can't be read cheaply, so a SwiftUI screen (any
-  `UIHostingController` area) is one grey box. UIKit views inside it (a `TextField`, a `UIViewRepresentable`, a map)
-  are still shown on top with their own kinds. Reading SwiftUI's accessibility tree instead would make SwiftUI
-  build it once a second, which costs too much. Screen names are still recorded; taps on a grey area are not.
+- SwiftUI: a SwiftUI screen (any `UIHostingController` area) is one grey box, with the UIKit views inside it (a
+  `TextField`, a `UIViewRepresentable`, a map) shown on top with their own kinds. When the site turned on "Show SwiftUI
+  and Compose screens" for the app it is an outline instead (next section). Taps on a grey area are not recorded.
 - Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
   delays or cancels a touch. No method swizzling. A tap on anything grey is dropped, judged by the screen at the
   moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened.
@@ -95,6 +94,26 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
+
+### Outlines of SwiftUI screens
+With "Show SwiftUI and Compose screens" on (off by default), a SwiftUI screen is recorded as bars where its texts are,
+and boxes for its buttons, pictures and fields. What leaves the phone:
+- A text is a bar with its width rounded up. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
+  the words you write there, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
+  site's "mask all text" setting overrides it.
+- A field someone types in is one empty box, the same empty or full.
+- `.msPrivate()` hides a view and everything in it: one grey box, no tap recorded.
+- A screen that can't be read whole, or not fast enough (8 thousandths of a second), is one grey box that time.
+
+```swift
+Text("Checkout").msUnmask("Checkout")
+PinPad().msPrivate()
+```
+
+An outline still shows how a screen is laid out, how many rows a list has and where someone tapped. So mark these
+private: PIN pads and code entry (always, above all one drawn on a `Canvas`), card and health details, and screens
+where the choice itself is personal. Name screens yourself with fixed words: never put a name, message or account
+detail in a screen name.
 
 ### What to declare in the App Store privacy label
 - **Usage Data > Product Interaction** (screens, events, taps and replay wireframes). Purpose: Analytics. Not used

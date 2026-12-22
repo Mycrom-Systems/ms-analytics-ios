@@ -524,8 +524,8 @@ final class ReplayTests: XCTestCase {
 
     func testTextStaysHiddenAfterALaunchUntilTheSiteAnswers() {
         let r = ReplayController(deps: ReplayDependencies(
-            clock: { 0 }, capture: { _, done in done(nil) }, send: { _, _, _ in }, session: { (sid: "", vid: "") },
-            prefs: FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: false), consent: true),
+            clock: { 0 }, capture: { _, _, done in done(nil) }, send: { _, _, _ in }, session: { (sid: "", vid: "") },
+            prefs: FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: false, outlines: true), consent: true),
             os: "iOS", randomHex: { String(repeating: "1", count: $0) }))
         XCTAssertEqual(r.settings, ReplaySettings(on: true, sample: 100, maskText: true))
         r.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])

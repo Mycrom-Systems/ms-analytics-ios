@@ -368,8 +368,9 @@ final class ReplayController {
         self.deps = deps
         self.tab = deps.randomHex(8)
         self.settings = deps.prefs.loadSettings()
-        // Text stays hidden until the site answers in this run: it may have been switched off since.
+        // Text stays hidden, and SwiftUI grey, until the site answers in this run: it may have been switched off since.
         self.settings?.maskText = true
+        self.settings?.outlines = false
         self.consent = deps.prefs.loadConsent()
     }
 
