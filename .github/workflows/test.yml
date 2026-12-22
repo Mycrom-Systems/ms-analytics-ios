@@ -35,9 +35,16 @@ jobs:
       - run: swift test
       # ReplayCapture.swift builds only for iOS: compile it for an iPhone too.
       - run: swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0 --scratch-path "$RUNNER_TEMP/ios-build"
-      # The screen walk's own tests need real UIKit and SwiftUI views: run the tests in an iPhone simulator too.
-      - name: Test in an iPhone simulator
+      # The screen walk's own tests need real UIKit and SwiftUI views: run every test in an iPhone simulator too, on
+      # each iOS version this runner has.
+      - name: Test in iPhone simulators
+        shell: bash
         run: |
-          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .key as $os | .value[] | select(.name | startswith("iPhone")) | {os: $os, id: .udid}] | sort_by(.os) | last | .id')
-          xcrun simctl list devices available | grep -B20 "$id" | grep -e '--' | tail -1
-          xcodebuild test -quiet -scheme MetricSenseiAnalytics -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd"
+          set -euo pipefail
+          xcrun simctl list devices available --json | jq -r '.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .key as $os | [.value[] | select(.name | startswith("iPhone"))][0] | select(. != null) | "\($os | sub(".*iOS-"; "")) \(.udid)"' > "$RUNNER_TEMP/phones"
+          test -s "$RUNNER_TEMP/phones"
+          while read -r os id; do
+            echo "iOS $os"
+            xcodebuild test -scheme MetricSenseiAnalytics -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd" < /dev/null \
+              | grep -E "error:|failed|Executed|TEST"
+          done < "$RUNNER_TEMP/phones"
