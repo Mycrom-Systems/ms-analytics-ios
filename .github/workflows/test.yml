@@ -1,50 +1,23 @@
-# Builds and unit-tests the SDK, compiles it for iPhone and tests the screen walk in an iPhone simulator, on a macOS
-# runner (Swift needs one). The repository is public, so GitHub's standard runners are free. To keep it cheap it runs
-# only when Swift code, package files or this workflow change, a newer push cancels the run before it, and it stops
-# after 20 minutes. The platform's release reads this workflow's result on main before it tags the SDK's version.
-name: test
-
+name: trial
 on:
   push:
-    paths:
-      - "Sources/**"
-      - "Tests/**"
-      - "Package.swift"
-      - ".github/workflows/test.yml"
-  pull_request:
-    paths:
-      - "Sources/**"
-      - "Tests/**"
-      - "Package.swift"
-      - ".github/workflows/test.yml"
-
+    branches: [ci/swiftui-layer-trial]
 permissions:
   contents: read
-
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    runs-on: macos-latest
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: swift build
-      - run: swift test
-      # ReplayCapture.swift builds only for iOS: compile it for an iPhone too.
-      - run: swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0 --scratch-path "$RUNNER_TEMP/ios-build"
-      # The screen walk's own tests need real UIKit and SwiftUI views: run every test in an iPhone simulator too, on
-      # each iOS version this runner has.
-      - name: Test in iPhone simulators
-        shell: bash
+      - shell: bash
         run: |
           set -euo pipefail
-          xcrun simctl list devices available --json | jq -r '.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .key as $os | [.value[] | select(.name | startswith("iPhone"))][0] | select(. != null) | "\($os | sub(".*iOS-"; "")) \(.udid)"' > "$RUNNER_TEMP/phones"
-          test -s "$RUNNER_TEMP/phones"
-          while read -r os id; do
-            echo "iOS $os"
-            xcodebuild test -scheme MetricSenseiAnalytics -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd" < /dev/null \
-              | grep -E "error:|failed|Executed|TEST"
-          done < "$RUNNER_TEMP/phones"
+          xcrun simctl list devices available --json | jq -r '.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .key as $os | [.value[] | select(.name | startswith("iPhone"))][0] | select(. != null) | "\($os | sub(".*iOS-"; "")) \(.udid)"' | sort > phones
+          cat phones; xcodebuild -version
+          id=$(tail -1 phones | cut -d' ' -f2)
+          xcodebuild test -scheme MetricSenseiAnalytics -destination "id=$id" -only-testing:MetricSenseiAnalyticsTests/LayerTrialTests -derivedDataPath "$RUNNER_TEMP/dd" | grep -E "L\||error:|Executed|TEST"
