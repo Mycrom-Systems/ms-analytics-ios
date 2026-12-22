@@ -19,6 +19,12 @@ private struct SwiftUIPad: View {
     }
 }
 
+/// A finger at a place of the test's choice.
+private final class Finger: UITouch {
+    var place = CGPoint.zero
+    override func location(in view: UIView?) -> CGPoint { place }
+}
+
 final class ReplayCaptureTests: XCTestCase {
     private var window: UIWindow!
 
@@ -54,8 +60,7 @@ final class ReplayCaptureTests: XCTestCase {
 
     /// True when a tap at (x, y) on the window's screen would be recorded.
     private func tapKept(_ x: Double, _ y: Double) -> Bool {
-        let screen = read(maskText: true)
-        return screen.whole && ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x: x, y: y)
+        ReplayPrivacy.tapAllowed(read(maskText: true), x: x, y: y)
     }
 
     func testAPrivateViewIsOneGreyBoxCoveringWhatSticksOutOfItEvenWhenUnmasked() {
@@ -80,6 +85,78 @@ final class ReplayCaptureTests: XCTestCase {
         Analytics.markPrivate(area)
         XCTAssertEqual(area.accessibilityIdentifier, "checkout-pin")
         XCTAssertEqual(read().nodes.last?.kind, .grey)
+    }
+
+    func testAPrivateViewStaysPrivateWhenTheAppChangesItsIdentifierLater() {
+        let area = label("Secret", CGRect(x: 0, y: 100, width: 100, height: 50))
+        root.addSubview(area)
+        Analytics.markPrivate(area)
+        area.accessibilityIdentifier = "pin-cell-3"
+        XCTAssertEqual(read().nodes.last?.kind, .grey)
+        XCTAssertFalse(tapKept(50, 120))
+    }
+
+    func testPrivateWinsOverUnmaskOnAnyLevel() {
+        let outer = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+        let inner = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 100))
+        inner.addSubview(label("Diagnosis", CGRect(x: 0, y: 0, width: 300, height: 50)))
+        outer.addSubview(inner)
+        root.addSubview(outer)
+        Analytics.unmask(outer)
+        XCTAssertTrue(read().nodes.contains { $0.tx == "Diagnosis" })
+        Analytics.markPrivate(inner)
+        XCTAssertFalse(read().nodes.contains { $0.kind == .text })
+        let again = UIView(frame: inner.frame)
+        again.addSubview(label("Diagnosis", CGRect(x: 0, y: 0, width: 300, height: 50)))
+        outer.addSubview(again)
+        Analytics.unmask(again)
+        Analytics.markPrivate(outer)
+        XCTAssertFalse(read().nodes.contains { $0.kind == .text })
+    }
+
+    func testAPrivateViewInAParentWithoutASizeIsSeen() {
+        let empty = UIView(frame: .zero)
+        let area = UIView(frame: CGRect(x: 20, y: 100, width: 100, height: 100))
+        empty.addSubview(area)
+        root.addSubview(empty)
+        Analytics.markPrivate(area)
+        XCTAssertEqual(read().nodes.last, ReplayNode(kind: .grey, x: 20, y: 100, w: 100, h: 100))
+    }
+
+    /// The real watcher of touches: which window it reads, which place it reports, and when it reports nothing.
+    func testTheTapWatcherReadsTheTouchedWindowWhenTheFingerGoesDown() {
+        let watcher = TapObserver(target: nil, action: nil)
+        window.addGestureRecognizer(watcher)
+        var asked: [UIWindow?] = []
+        var screen: ReplaySnapshot? = read()
+        watcher.readScreen = { asked.append($0); return screen }
+        var taps: [CGPoint] = []
+        let before = ReplayCapture.onTap
+        ReplayCapture.onTap = { x, y, _, _ in taps.append(CGPoint(x: x, y: y)) }
+        defer { ReplayCapture.onTap = before }
+        /// A finger from one place to another.
+        func touch(_ from: CGPoint, _ to: CGPoint) {
+            let finger = Finger()
+            finger.place = from
+            watcher.touchesBegan([finger], with: UIEvent())
+            finger.place = to
+            watcher.touchesEnded([finger], with: UIEvent())
+            watcher.reset()
+        }
+        touch(CGPoint(x: 50, y: 60), CGPoint(x: 52, y: 61))
+        XCTAssertEqual(taps, [CGPoint(x: 50, y: 60)])
+        XCTAssertTrue(asked.count == 1 && asked[0] === window)
+        touch(CGPoint(x: 50, y: 60), CGPoint(x: 50, y: 160)) // a drag
+        screen = nil // nothing is being recorded, or another window is in front
+        touch(CGPoint(x: 50, y: 60), CGPoint(x: 50, y: 60))
+        XCTAssertEqual(taps.count, 1)
+    }
+
+    func testNoTapIsJudgedByAnotherWindowThanTheOneInFront() {
+        XCTAssertNil(ReplayCapture.shared.screenForTap(in: nil))
+        _ = ReplayCapture.shared.snapshot(maskText: true) // recording
+        let behind = UIWindow(frame: window.frame)
+        XCTAssertNil(ReplayCapture.shared.screenForTap(in: behind))
     }
 
     func testAPinPadOfButtonsIsHiddenWithItsZeroAndTheRestOfTheScreenStays() {
@@ -128,8 +205,7 @@ final class ReplayCaptureTests: XCTestCase {
         }
         let screen = read()
         XCTAssertFalse(screen.whole)
-        XCTAssertEqual(screen.nodes.last?.kind, .grey)
-        XCTAssertEqual(screen.nodes.last?.h, 844)
+        XCTAssertEqual(screen.nodes, [ReplayNode(kind: .grey, x: 0, y: 0, w: 390, h: 844)])
     }
 }
 #endif

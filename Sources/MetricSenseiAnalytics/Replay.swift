@@ -350,6 +350,8 @@ final class ReplayController {
         self.deps = deps
         self.tab = deps.randomHex(8)
         self.settings = deps.prefs.loadSettings()
+        // Text stays hidden until the site answers in this run: it may have been switched off since.
+        self.settings?.maskText = true
         self.consent = deps.prefs.loadConsent()
     }
 
@@ -423,8 +425,7 @@ final class ReplayController {
     /// moment. Kept only while a chunk is being recorded and only when it can't give away what was typed: a tap on
     /// anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
     func addTap(x: Double, y: Double, at: Int64, screen: ReplaySnapshot) {
-        guard screen.whole, ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x: x, y: y)
-        else { return }
+        guard ReplayPrivacy.tapAllowed(screen, x: x, y: y) else { return }
         guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
         guard self.open === open, open.taps.count < Self.maxTaps else { return }
