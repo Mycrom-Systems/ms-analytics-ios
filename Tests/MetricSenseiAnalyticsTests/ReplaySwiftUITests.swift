@@ -377,7 +377,7 @@ final class ReplaySwiftUITests: XCTestCase {
         let screen = read(LazyVGrid(columns: columns) {
             ForEach(0..<9) { _ in DrawnKey().frame(width: 80, height: 80) }
         }.frame(width: 390, height: 844).background(Color.yellow))
-        XCTAssertEqual(screen.unseen.count, 9)
+        XCTAssertEqual(Set(screen.unseen.map { [$0.x, $0.y] }).count, 9)
         for key in screen.unseen {
             XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: key.x + key.w / 2, y: key.y + key.h / 2))
         }
