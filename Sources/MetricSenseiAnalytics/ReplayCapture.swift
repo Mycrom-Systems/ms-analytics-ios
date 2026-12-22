@@ -275,7 +275,7 @@ final class ReplayCapture: NSObject {
         // walking into a field would reach the label that shows what was typed.
         if let field = view as? UITextField {
             // Anything typed (and the placeholder) is never sent, whatever the marker says.
-            add(walk, field.isSecureTextEntry ? .secure : .input, rect, bg: colour(of: view), r: radius(of: view))
+            add(walk, field.isSecureTextEntry ? .secure : .input, fieldRect(rect, walk), bg: colour(of: view), r: radius(of: view))
             return
         }
         if let textView = view as? UITextView {
@@ -335,6 +335,14 @@ final class ReplayCapture: NSObject {
             area = area.isEmpty ? inner : area.union(inner)
         }
         return area
+    }
+
+    /// Where a one-line field is shown. SwiftUI makes a field a point or so higher once something is typed, so in an
+    /// outline its height is rounded up around its middle: it then looks the same empty and full.
+    private func fieldRect(_ rect: CGRect, _ walk: Walk) -> CGRect {
+        if walk.drawing == nil { return rect }
+        let height = (rect.height / 12).rounded(.up) * 12
+        return CGRect(x: rect.minX, y: rect.midY.rounded() - height / 2, width: rect.width, height: height)
     }
 
     /// Visits `view`'s subviews in drawing order, stopping at the caps.

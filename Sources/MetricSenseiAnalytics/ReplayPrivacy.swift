@@ -23,6 +23,8 @@ enum ReplayPrivacy {
     private static let minKeys = 9
     /// This many keys in one row are a row of digits, a letter keyboard or a calendar.
     private static let longRow = 7
+    /// How far, in points, the keys of a pad drawn as one picture may reach past what is drawn.
+    private static let unknownMargin = 60.0
     /// Rows of one keypad are at most this far apart, in points.
     private static let maxPitch = 160.0
 
@@ -77,14 +79,21 @@ enum ReplayPrivacy {
     static func tapAllowed(_ screen: ReplaySnapshot, x: Double, y: Double) -> Bool {
         guard screen.whole, tapAllowed(hideKeypads(screen.nodes), x: x, y: y) else { return false }
         return screen.outlines.allSatisfy { o in
-            !covers(o.area, x, y)
-                || (o.nodes.contains { covers($0, x, y) } && !o.unknown.contains { covers($0, x, y) })
+            guard covers(o.area, x, y) else { return true }
+            let hit = o.nodes.filter { covers($0, x, y) }
+            return !hit.isEmpty && o.unknown.allSatisfy { u in
+                // A key drawn at its edge reaches further than what is drawn. Close to it a tap is kept only when it
+                // is on something of its own, not on the background they share.
+                if covers(u, x, y) { return false }
+                return !covers(u, x, y, margin: unknownMargin)
+                    || hit.contains { !covers($0, u.x + u.w / 2, u.y + u.h / 2) }
+            }
         }
     }
 
-    /// True when (x, y) is on `n`.
-    private static func covers(_ n: ReplayNode, _ x: Double, _ y: Double) -> Bool {
-        x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h
+    /// True when (x, y) is on `n`, or at most `margin` points from it.
+    private static func covers(_ n: ReplayNode, _ x: Double, _ y: Double, margin: Double = 0) -> Bool {
+        x >= n.x - margin && x <= n.x + n.w + margin && y >= n.y - margin && y <= n.y + n.h + margin
     }
 
     /// True when a tap at (x, y) may be kept, given the screen as it was when the finger went down (`nodes`, after
