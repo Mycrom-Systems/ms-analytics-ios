@@ -154,7 +154,7 @@ final class ReplayCaptureTests: XCTestCase {
 
     func testNoTapIsJudgedByAnotherWindowThanTheOneInFront() {
         XCTAssertNil(ReplayCapture.shared.screenForTap(in: nil))
-        _ = ReplayCapture.shared.snapshot(maskText: true) // recording
+        _ = ReplayCapture.shared.snapshot(maskText: true, outlines: false) // recording
         let behind = UIWindow(frame: window.frame)
         XCTAssertNil(ReplayCapture.shared.screenForTap(in: behind))
     }
