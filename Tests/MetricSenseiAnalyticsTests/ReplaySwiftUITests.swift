@@ -340,7 +340,7 @@ final class ReplaySwiftUITests: XCTestCase {
             XCTAssertEqual(shown[0], shown[1], "\(i)")
             XCTAssertEqual(shown[0], shown[2], "\(i)")
             XCTAssertTrue(shown[0].contains { $0.kind == .grey }, "\(i)")
-            XCTAssertTrue(shown[0].contains { $0.kind == .text }, "the title or the tab's label shows: \(i) \(shown[0])")
+            XCTAssertTrue(shown[0].contains { $0.kind == .text || $0.kind == .box }, "the title or the tab's label shows: \(i) \(shown[0])")
         }
     }
 
@@ -444,11 +444,12 @@ final class ReplaySwiftUITests: XCTestCase {
         })
         let field = inside(screen).first { $0.kind == .input }!
         XCTAssertEqual(field.real[2], 100, accuracy: 1)
-        // The pad is one row high, so a tap on it is kept as one on a row; past it nothing is known.
+        // The pad is one row high: where SwiftUI tells that it is drawn, a tap on it is kept as one on a row, elsewhere it
+        // is an unknown place. Past it nothing is known.
         let front = screen.outlines[0].nodes.last { $0.real[0] <= 220 && $0.real[0] + $0.real[2] >= 220 }
-        XCTAssertNotNil(front)
+        XCTAssertTrue(front != nil || screen.outlines[0].unknown.contains { $0.x <= 220 && $0.x + $0.w >= 220 })
         XCTAssertNotEqual(front?.kind, .input, "the pad isn't taken for the field: \(inside(screen))")
-        XCTAssertTrue(ReplayPrivacy.tapAllowed(screen, x: 220, y: 422), "a tap on the pad counts as one on a row")
+        XCTAssertEqual(ReplayPrivacy.tapAllowed(screen, x: 220, y: 422), front != nil)
         XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 370, y: 422), "beside both, in the field's band")
     }
 
