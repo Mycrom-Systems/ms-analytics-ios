@@ -123,6 +123,9 @@ struct ReplayNode: Equatable {
     var fs: Double? = nil
     /// The text (only on "text" nodes that may show it).
     var tx: String? = nil
+    /// The whole box when only a part of it shows (left, top, width, height); never sent. A key that is partly scrolled
+    /// away has the size of the others here.
+    var uncut: [Double]? = nil
 
     /// The node as the JSON object the contract describes (only the fields it has).
     var json: [String: Any] {
@@ -148,6 +151,8 @@ struct ReplaySnapshot {
     var whole: Bool = true
     /// The SwiftUI areas in `nodes` that are outlines instead of one grey box.
     var outlines: [ReplayOutline] = []
+    /// What is drawn in a way that can't be told (a view that draws itself): only to judge taps by, never sent.
+    var unseen: [ReplayNode] = []
 }
 
 /// What /v1/app/replay answered: the HTTP status and the Retry-After wait in milliseconds, when it gave one.
@@ -334,6 +339,8 @@ final class ReplayController {
     /// The settings in force: the latest /v1/app answer's, or the ones saved by an earlier run. nil: replay off.
     private(set) var settings: ReplaySettings?
     /// True once the person agreed to replay (in this app run or an earlier one).
+    /// True once the site answered in this run: settings kept from an earlier one don't allow taps.
+    private var answered = false
     private(set) var consent: Bool
     private var optedOut = false
     /// True after a 404: the route is off, so nothing more is recorded in this app run.
@@ -380,6 +387,7 @@ final class ReplayController {
     /// Sets (or changes) the site, app and host. A different site or app drops what was recorded for the old one.
     func configure(site: String, app: String, host: String) {
         if !self.site.isEmpty && (site != self.site || app != self.app) { drop() }
+        if site != self.site { answered = false }
         self.site = site
         self.app = app
         endpoint = URL(string: host + "/v1/app/replay")
@@ -397,6 +405,7 @@ final class ReplayController {
     func applySettings(_ raw: Any?) {
         let next = ReplaySettings.parse(raw)
         settings = next
+        answered = true
         deps.prefs.saveSettings(next)
         guard let s = next, s.on else {
             drop()
@@ -444,7 +453,7 @@ final class ReplayController {
     /// moment. Kept only while a chunk is being recorded and only when it can't give away what was typed: a tap on
     /// anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
     func addTap(x: Double, y: Double, at: Int64, screen: ReplaySnapshot) {
-        guard ReplayPrivacy.tapAllowed(screen, x: x, y: y) else { return }
+        guard answered, ReplayPrivacy.tapAllowed(screen, x: x, y: y) else { return }
         guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
         guard self.open === open, open.taps.count < Self.maxTaps else { return }
@@ -524,7 +533,9 @@ final class ReplayController {
     private func addSnapshot(_ snapshot: ReplaySnapshot?, generation gen: Int) {
         guard let snapshot = snapshot, gen == generation, recordingNow(), let s = settings else { return }
         if snapshot.width > 0 && snapshot.height > 0 { setScreenSize(width: snapshot.width, height: snapshot.height) }
+        // Too much on it to look for keypads: one grey box, like a screen that was cut short.
         let nodes = ReplayPrivacy.hideKeypads(Self.clean(snapshot.nodes, maskText: s.maskText))
+            ?? [ReplayNode(kind: .grey, x: 0, y: 0, w: snapshot.width, h: snapshot.height)]
         if lastScreen == screenName && lastNodes == nodes { return }
         lastScreen = screenName
         lastNodes = nodes
@@ -632,6 +643,7 @@ final class ReplayController {
             guard let x = num(node.x), let y = num(node.y), let w = num(node.w), let h = num(node.h), w > 0, h > 0
             else { continue }
             var n = ReplayNode(kind: node.kind, x: x, y: y, w: w, h: h)
+            n.uncut = node.uncut
             if let bg = node.bg, isColour(bg) { n.bg = bg }
             if let fg = node.fg, isColour(fg) { n.fg = fg }
             if let r = node.r.flatMap(num), r > 0 { n.r = r }

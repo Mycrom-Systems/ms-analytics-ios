@@ -19,6 +19,11 @@ private struct SwiftUIPad: View {
     }
 }
 
+/// A view that draws itself, as an app's own PIN pad or one key of it.
+private final class DrawnView: UIView {
+    override func draw(_ rect: CGRect) {}
+}
+
 /// A finger at a place of the test's choice.
 private final class Finger: UITouch {
     var place = CGPoint.zero
@@ -171,8 +176,55 @@ final class ReplayCaptureTests: XCTestCase {
         XCTAssertFalse(tapKept(85, 440))
         XCTAssertFalse(tapKept(195, 710))
         XCTAssertTrue(tapKept(200, 210))
-        let nodes = ReplayPrivacy.hideKeypads(read().nodes)
+        let nodes = ReplayPrivacy.hideKeypads(read().nodes) ?? []
         XCTAssertEqual(nodes.filter { $0.kind == .text }.count, 1)
+    }
+
+    /// Puts the keys 1 to 9 and 0 of 80 x 80 made by `key` in `parent`, the first row at `top`.
+    private func addPad(to parent: UIView, top: Int, key: () -> UIView) {
+        for i in 0..<10 {
+            let view = key()
+            view.frame = CGRect(x: 45 + (i == 9 ? 1 : i % 3) * 110, y: top + i / 3 * 90, width: 80, height: 80)
+            parent.addSubview(view)
+        }
+    }
+
+    func testAPinPadScrolledPartlyOutOfViewKeepsNoTap() {
+        // 25 points of the first row are above the edge of what scrolls: it shows 55 of 80.
+        let area = UIView(frame: CGRect(x: 0, y: 200, width: 390, height: 600))
+        area.clipsToBounds = true
+        root.addSubview(area)
+        addPad(to: area, top: -25) {
+            let key = UIView()
+            key.backgroundColor = .lightGray
+            return key
+        }
+        for i in 0..<10 {
+            XCTAssertFalse(tapKept(85 + Double(i == 9 ? 1 : i % 3) * 110, 225 + Double(i / 3) * 90), "\(i)")
+        }
+        XCTAssertEqual(ReplayPrivacy.hideKeypads(read().nodes)?.filter { $0.kind == .grey }.count, 1)
+        XCTAssertTrue(tapKept(200, 40))
+    }
+
+    func testAPadThatTheAppDrawsItselfKeepsNoTap() {
+        addPad(to: root, top: 400) { DrawnView() }
+        XCTAssertFalse(tapKept(85, 440))
+        XCTAssertFalse(tapKept(195, 710))
+        XCTAssertTrue(tapKept(200, 100))
+        XCTAssertFalse(read().nodes.contains { $0.kind == .grey || $0.w == 80 }) // nothing of it is sent
+        root.subviews.forEach { $0.removeFromSuperview() }
+        let pad = DrawnView(frame: CGRect(x: 0, y: 400, width: 390, height: 400))
+        root.addSubview(pad)
+        XCTAssertFalse(tapKept(195, 600))
+        XCTAssertTrue(tapKept(195, 300))
+        pad.addSubview(UIView(frame: pad.bounds)) // with something in it, it is a background
+        XCTAssertTrue(tapKept(195, 600))
+    }
+
+    func testAnOrdinaryViewIsNotTakenForADrawing() {
+        root.addSubview(UIView(frame: CGRect(x: 0, y: 100, width: 390, height: 300)))
+        root.addSubview(UIProgressView(frame: CGRect(x: 0, y: 500, width: 390, height: 110)))
+        XCTAssertTrue(read().unseen.isEmpty)
     }
 
     func testASwiftUIPinPadIsGreySoNoTapOnItIsKept() {

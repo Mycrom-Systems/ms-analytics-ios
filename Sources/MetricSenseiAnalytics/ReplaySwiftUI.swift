@@ -115,7 +115,9 @@ extension ReplayCapture {
     func outlineInside(_ view: UIView, walk: Walk, rect: CGRect, clip: CGRect, unmasked: Bool) {
         if let label = view as? UILabel {
             let text: String? = unmasked && !walk.maskText ? label.text : nil
-            add(walk, .text, rect, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize), tx: text)
+            let whole = view.convert(view.bounds, to: walk.window)
+            add(walk, .text, rect, of: whole, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize),
+                tx: text)
         } else if view is UIImageView {
             add(walk, .image, rect, r: view.layer.cornerRadius > 0 ? Double(view.layer.cornerRadius) : nil)
         } else if view is UIPickerView || (view is UIControl && !(view is UIButton)) {
@@ -164,20 +166,25 @@ extension ReplayCapture {
             // `colors` is untyped, and a CGColor can't be checked with `as?`.
             if CFGetTypeID(first as CFTypeRef) == CGColor.typeID { fill = (first as! CGColor) }
         }
+        // All of it, also what is scrolled out of view: a keypad is told by keys of one size.
+        let whole = layer.convert(layer.bounds, to: walk.window.layer)
         let bg = fill.flatMap { hex(UIColor(cgColor: $0), for: view) }
         let border = layer.borderWidth > 0 && (layer.borderColor.map { $0.alpha > 0 } ?? false)
         if bg != nil || border {
-            add(walk, .box, rect, bg: bg, r: layer.cornerRadius > 0 ? Double(layer.cornerRadius) : nil)
+            add(walk, .box, rect, of: whole, bg: bg, r: layer.cornerRadius > 0 ? Double(layer.cornerRadius) : nil)
         }
         if layer.contents != nil {
-            let wide = rect.width > 3 * rect.height || rect.width < 0.8 * rect.height
-            if rect.height > Self.pictureHeight && !wide {
+            let wide = whole.width > 3 * whole.height || whole.width < 0.8 * whole.height
+            if whole.height > Self.pictureHeight && !wide {
                 add(walk, .image, rect)
-                if rect.width > Self.canvasSize && rect.height > Self.canvasSize { walk.drawing?.unknown.append(rect) }
+                if whole.width > Self.canvasSize && whole.height > Self.canvasSize { walk.drawing?.unknown.append(rect) }
             } else {
-                var bar = rect
-                bar.size.width = (rect.width / Self.barStep).rounded(.up) * Self.barStep
-                add(walk, .text, bar)
+                /// `r` with its width rounded up.
+                func bar(_ r: CGRect) -> CGRect {
+                    let width = (r.width / Self.barStep).rounded(.up) * Self.barStep
+                    return CGRect(x: r.minX, y: r.minY, width: width, height: r.height)
+                }
+                add(walk, .text, bar(rect), of: bar(whole))
             }
         } else if bg == nil && !border && !(layer.sublayers ?? []).contains(where: { !$0.bounds.isEmpty }) {
             walk.drawing?.unknown.append(rect)

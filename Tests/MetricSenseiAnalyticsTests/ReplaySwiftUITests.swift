@@ -40,6 +40,16 @@ private struct Pad: View {
     }
 }
 
+/// A key the app draws in UIKit, shown in SwiftUI.
+private struct DrawnKey: UIViewRepresentable {
+    /// Draws the key.
+    final class Drawing: UIView {
+        override func draw(_ rect: CGRect) { UIBezierPath(ovalIn: bounds).fill() }
+    }
+    func makeUIView(context: Context) -> Drawing { Drawing() }
+    func updateUIView(_ view: Drawing, context: Context) {}
+}
+
 final class ReplaySwiftUITests: XCTestCase {
     private var window: UIWindow!
 
@@ -184,6 +194,31 @@ final class ReplaySwiftUITests: XCTestCase {
         }.frame(width: 280, height: 280).background(Color.yellow))
         for y in stride(from: 300.0, through: 540, by: 40) {
             XCTAssertFalse(ReplayPrivacy.tapAllowed(canvas, x: 195, y: y), "\(canvas.outlines)")
+        }
+    }
+
+    func testAPinPadScrolledPartlyOutOfViewKeepsNoTap() {
+        for filled in [true, false] {
+            // 25 points of the first row are above the edge of what scrolls: it shows 45 of 70.
+            let screen = read(VStack(spacing: 0) {
+                Color.white.frame(height: 300)
+                Pad(filled: filled).offset(y: -25).frame(width: 390, height: 320, alignment: .top).clipped()
+                Spacer(minLength: 0)
+            }.ignoresSafeArea())
+            for (x, y) in [(115.0, 315.0), (195, 315), (275, 315), (115, 390), (195, 550)] {
+                XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: x, y: y), "\(filled) \(x) \(y) \(screen.nodes)")
+            }
+        }
+    }
+
+    func testAPadOfKeysTheAppDrawsInUIKitKeepsNoTap() {
+        let columns = Array(repeating: GridItem(.fixed(90)), count: 3)
+        let screen = read(LazyVGrid(columns: columns) {
+            ForEach(0..<9) { _ in DrawnKey().frame(width: 80, height: 80) }
+        }.frame(width: 390, height: 844).background(Color.yellow))
+        XCTAssertEqual(screen.unseen.count, 9)
+        for key in screen.unseen {
+            XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: key.x + key.w / 2, y: key.y + key.h / 2))
         }
     }
 

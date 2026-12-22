@@ -487,11 +487,12 @@ final class ReplayTests: XCTestCase {
         }
         for c in cases {
             let raw = try XCTUnwrap(c["nodes"] as? [[String: Any]])
-            let nodes = ReplayPrivacy.hideKeypads(try raw.map { n in
+            let screen = try raw.map { n in
                 ReplayNode(
                     kind: try XCTUnwrap(ReplayNodeKind(rawValue: n["k"] as? String ?? "")),
                     x: try number(n, "x"), y: try number(n, "y"), w: try number(n, "w"), h: try number(n, "h"))
-            })
+            }
+            let nodes = try XCTUnwrap(ReplayPrivacy.hideKeypads(screen))
             for t in try XCTUnwrap(c["taps"] as? [[String: Any]]) {
                 let kept = ReplayPrivacy.tapAllowed(nodes, x: try number(t, "x"), y: try number(t, "y"))
                 XCTAssertEqual(kept, t["keep"] as? Bool, "\(c["name"] ?? ""): \(t)")
@@ -509,6 +510,48 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((taps.first?["at"] as? NSNumber)?.int64Value, now)
         XCTAssertEqual(taps.first?["x"] as? Double, 100)
         XCTAssertEqual(taps.first?["y"] as? Double, 200.1)
+    }
+
+    func testNoTapIsKeptBeforeTheSiteAnsweredInThisRun() {
+        // Settings and consent kept from an earlier run: frames are recorded, taps aren't yet.
+        replay = ReplayController(deps: ReplayDependencies(
+            clock: { [unowned self] in self.now }, capture: { [unowned self] _, done in done(self.frame()) },
+            send: { [unowned self] url, body, done in
+                let json = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any]) ?? [:]
+                self.sent.append((url: url, body: json, size: body.count))
+                done(self.answer)
+            },
+            session: { [unowned self] in (sid: self.sid, vid: Self.vid) },
+            prefs: FakeReplayPrefs(settings: Self.on, consent: true), os: "iOS",
+            randomHex: { String(repeating: "1", count: $0) }))
+        replay.configure(site: "MS-APP00001", app: "com.acme.shop", host: "https://h")
+        run(2)
+        tap(100, 100)
+        replay.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])
+        tap(200, 100)
+        replay.flush()
+        XCTAssertEqual((sent[0].body["taps"] as? [[String: Any]])?.map { $0["x"] as? Double }, [200])
+    }
+
+    func testAScreenWithTooMuchToLookThroughForKeypadsIsGreyAndKeepsNoTap() {
+        // Labels in no order at all: every row asks for another grid, the most work there is.
+        var seed = 7
+        /// The next of a fixed list of numbers from 0 to 1.
+        func next() -> Double {
+            seed = (seed * 16807) % 2_147_483_647
+            return Double(seed) / 2_147_483_647
+        }
+        let jumble = (0..<390).map { _ in
+            ReplayNode(kind: .text, x: next() * 300, y: next() * 800, w: 10 + next() * 80, h: 16)
+        }
+        XCTAssertNil(ReplayPrivacy.hideKeypads(jumble))
+        let screen = ReplaySnapshot(nodes: jumble, width: 390, height: 844)
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 380, y: 840))
+        frame = { screen }
+        run(2)
+        replay.flush()
+        let nodes = frames(sent[0].body).first?["n"] as? [[String: Any]]
+        XCTAssertEqual(nodes?.map { $0["k"] as? String }, ["grey"])
     }
 
     func testMaskTextDropsEveryTextAndOnlyTextNodesEverCarryTx() {

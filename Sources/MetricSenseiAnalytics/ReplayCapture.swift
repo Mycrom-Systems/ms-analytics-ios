@@ -45,6 +45,8 @@ final class ReplayCapture: NSObject {
     static let marker = "ms-unmask"
     /// The marker of a private area: one grey box, nothing in it read.
     static let privateMarker = "ms-private"
+    /// A view that draws itself and is bigger than this both ways, in points, could hold a keypad.
+    private static let canvas: CGFloat = 100
     /// A tap's screen is read only this soon after a frame, in seconds: no frame lately means nothing is recorded.
     private static let recordingFor = 3.0
 
@@ -72,6 +74,8 @@ final class ReplayCapture: NSObject {
 
     /// Per class: its `ClassKind`, so each class's names are looked at once.
     private static var kindCache: [ObjectIdentifier: ClassKind] = [:]
+    /// Per class: the answer of `drawsItself`.
+    private static var drawsCache: [ObjectIdentifier: Bool] = [:]
     /// Views `Analytics.unmask` marked that already had an accessibilityIdentifier of the app's own (kept as is).
     private static let unmaskedViews = NSHashTable<UIView>.weakObjects()
     /// Every view `Analytics.markPrivate` marked, so it stays private when the app changes its identifier later.
@@ -94,6 +98,8 @@ final class ReplayCapture: NSObject {
     final class Walk {
         /// The nodes so far, back to front.
         var nodes: [ReplayNode] = []
+        /// What is drawn in a way that can't be told; only to judge taps by.
+        var unseen: [ReplayNode] = []
         /// How many views were looked at.
         var visits = 0
         /// The window being walked; node coordinates are in its space (the screen's, for a full-screen window).
@@ -115,7 +121,10 @@ final class ReplayCapture: NSObject {
         }
 
         /// True once a cap is reached and the walk should stop.
-        var full: Bool { nodes.count >= ReplayCapture.maxNodes || visits >= ReplayCapture.maxVisits }
+        var full: Bool {
+            nodes.count >= ReplayCapture.maxNodes || unseen.count >= ReplayCapture.maxNodes
+                || visits >= ReplayCapture.maxVisits
+        }
     }
 
     /// Starts watching the keyboard (it lives in a system window the walk can't see).
@@ -220,7 +229,7 @@ final class ReplayCapture: NSObject {
         let size = window.windowScene?.screen.bounds.size ?? window.bounds.size
         return ReplaySnapshot(
             nodes: walk.nodes, width: Double(size.width), height: Double(size.height), whole: whole,
-            outlines: walk.done)
+            outlines: walk.done, unseen: walk.unseen)
     }
 
     /// The app object, looked up by name so this file also builds into app extensions (where
@@ -289,10 +298,15 @@ final class ReplayCapture: NSObject {
                 add(walk, .input, rect, bg: colour(of: view))
             } else {
                 let text: String? = unmasked && !walk.maskText ? textView.text : nil
-                add(walk, .text, rect, bg: colour(of: view), fg: hex(textView.textColor, for: view),
+                add(walk, .text, rect, of: full, bg: colour(of: view), fg: hex(textView.textColor, for: view),
                     fs: textView.font.map { Double($0.pointSize) }, tx: text)
             }
             return
+        }
+        if Self.drawsItself(view) {
+            // One key of a keypad, or a whole one: what it shows can't be told. Only to judge taps, never sent.
+            let big = full.width > Self.canvas && full.height > Self.canvas
+            add(walk, big ? .grey : .box, rect, of: full, unseen: true)
         }
         if walk.drawing != nil {
             outlineInside(view, walk: walk, rect: rect, clip: clip, unmasked: unmasked)
@@ -310,7 +324,7 @@ final class ReplayCapture: NSObject {
         }
         if let label = view as? UILabel {
             let text: String? = unmasked && !walk.maskText ? label.text : nil
-            add(walk, .text, rect, bg: colour(of: view), fg: hex(label.textColor, for: view),
+            add(walk, .text, rect, of: full, bg: colour(of: view), fg: hex(label.textColor, for: view),
                 fs: Double(label.font.pointSize), tx: text)
             return
         }
@@ -321,7 +335,7 @@ final class ReplayCapture: NSObject {
         let bg = colour(of: view)
         let border = view.layer.borderWidth > 0 && (view.layer.borderColor.map { $0.alpha > 0 } ?? false)
         if bg != nil || border {
-            add(walk, .box, rect, bg: bg, r: radius(of: view))
+            add(walk, .box, rect, of: full, bg: bg, r: radius(of: view))
         }
         visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
     }
@@ -329,6 +343,23 @@ final class ReplayCapture: NSObject {
     /// True for a view that is one node by itself: what is inside it is never looked at.
     private static func isLeaf(_ view: UIView) -> Bool {
         view is UITextField || view is UITextView || view is UILabel || view is UIImageView
+    }
+
+    /// True for a view with nothing in it whose class, not one of the phone's own, draws it.
+    private static func drawsItself(_ view: UIView) -> Bool {
+        guard view.subviews.isEmpty else { return false }
+        let cls: AnyClass = type(of: view)
+        let key = ObjectIdentifier(cls)
+        if let known = drawsCache[key] { return known }
+        var found = false
+        if Bundle(for: cls).bundleIdentifier?.hasPrefix("com.apple.") != true {
+            let own = [#selector(UIView.draw(_:)), #selector(UIView.draw(_:in:)), #selector(CALayerDelegate.display(_:))]
+            found = own.contains {
+                class_getMethodImplementation(cls, $0) != class_getMethodImplementation(UIView.self, $0)
+            }
+        }
+        drawsCache[key] = found
+        return found
     }
 
     /// The window area `view` and everything visible in it covers. A subview may stick out of its parent, or the
@@ -362,14 +393,18 @@ final class ReplayCapture: NSObject {
         }
     }
 
-    /// Appends one node (numbers are rounded and text cut again by ReplayController).
+    /// Appends one node (numbers are rounded and text cut again by ReplayController). `rect` is what shows of it, `whole`
+    /// all of it.
     func add(
-        _ walk: Walk, _ kind: ReplayNodeKind, _ rect: CGRect, bg: String? = nil, fg: String? = nil,
-        r: Double? = nil, fs: Double? = nil, tx: String? = nil
+        _ walk: Walk, _ kind: ReplayNodeKind, _ rect: CGRect, of whole: CGRect? = nil, bg: String? = nil,
+        fg: String? = nil, r: Double? = nil, fs: Double? = nil, tx: String? = nil, unseen: Bool = false
     ) {
-        if walk.nodes.count >= Self.maxNodes { return }
+        if (unseen ? walk.unseen : walk.nodes).count >= Self.maxNodes { return }
         var node = ReplayNode(
             kind: kind, x: Double(rect.minX), y: Double(rect.minY), w: Double(rect.width), h: Double(rect.height))
+        if let all = whole, all != rect {
+            node.uncut = [Double(all.minX), Double(all.minY), Double(all.width), Double(all.height)]
+        }
         node.bg = bg
         node.fg = fg
         node.r = r
@@ -377,7 +412,11 @@ final class ReplayCapture: NSObject {
         if kind == .text, let tx = tx, !tx.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             node.tx = ReplayController.cut(tx, Self.maxText)
         }
-        walk.nodes.append(node)
+        if unseen {
+            walk.unseen.append(node)
+        } else {
+            walk.nodes.append(node)
+        }
     }
 
     /// True when the view carries the unmask marker (its accessibilityIdentifier starts "ms-unmask", or

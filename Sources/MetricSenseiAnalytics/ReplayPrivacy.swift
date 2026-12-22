@@ -13,20 +13,31 @@ import Foundation
 
 /// Finds keypads in a wireframe and decides which taps may be kept; see the file comment.
 enum ReplayPrivacy {
-    /// A key is at least and at most this wide, in points (bigger things are cards or photos).
-    private static let keyWidths = 4.0...360.0
-    /// A key is at least and at most this high, in points.
-    private static let keyHeights = 8.0...160.0
-    /// Centres this close, in points, are in the same row or column.
+    /// A key is at least this wide and high, in points.
+    private static let minWidth = 4.0
+    private static let minHeight = 8.0
+    /// A key is at most this big, in points, or this share of the window when that is more (bigger things are cards).
+    private static let maxWidth = 360.0
+    private static let maxWidthShare = 0.36
+    private static let maxHeight = 160.0
+    private static let maxHeightShare = 0.2
+    /// Centres this close, in points, are in the same column; in the same row also when they are a quarter key apart.
     private static let near = 8.0
-    /// Fewest keys that make a keypad: the digits 1 to 9, less one that is made differently (a 1 without letters).
-    private static let minKeys = 8
+    /// Fewest keys in only two columns that make a keypad: all ten digits, five rows of two.
+    private static let minKeysOfTwo = 10
+    /// Fewest keys that make a keypad: the digits 1 to 9, less two that are made differently or don't show.
+    private static let minKeys = 7
     /// This many keys in one row are a row of digits, a letter keyboard or a calendar.
     private static let longRow = 7
     /// How far, in points, the keys of a pad drawn as one picture may reach past what is drawn.
     private static let unknownMargin = 60.0
-    /// Rows of one keypad are at most this far apart, in points.
+    /// Rows of one keypad are at most this far apart, in points, or this share of the window.
     private static let maxPitch = 220.0
+    private static let maxPitchShare = 0.3
+    /// A key by itself (a 0) this many rows above or below the others still belongs to them.
+    private static let loner = 2.5
+    /// The most comparisons for one screen: the search runs on the thread the app draws on.
+    private static let maxWork = 60_000
 
     /// A rectangle in screen points: left, top, right and bottom.
     private struct Area {
@@ -50,15 +61,28 @@ enum ReplayPrivacy {
         var h: Double
     }
 
-    /// A key's size in whole points, so each size is looked at once.
+    /// A key's size, coarse enough that each size is looked at once.
     private struct Size: Hashable {
         var w: Int
         var h: Int
     }
 
-    /// `nodes` with every keypad replaced by one grey box, on top. The same list when there is none.
-    static func hideKeypads(_ nodes: [ReplayNode]) -> [ReplayNode] {
-        let areas = keypads(nodes)
+    /// What one search may still spend, and the furthest apart two rows may be.
+    private struct Search {
+        var work: Int
+        let pitch: Double
+
+        /// Counts `n` comparisons. False once there were too many: the search is given up.
+        mutating func spend(_ n: Int) -> Bool {
+            work -= n
+            return work >= 0
+        }
+    }
+
+    /// `nodes` with every keypad replaced by one grey box, on top. The same list when there is none. Nil when there was
+    /// too much to search: a keypad may be there, so the screen must be treated as one that couldn't be read whole.
+    static func hideKeypads(_ nodes: [ReplayNode]) -> [ReplayNode]? {
+        guard let areas = keypads(nodes) else { return nil }
         if areas.isEmpty { return nodes }
         // One box around areas that overlap, so the same pad found twice (keys and their labels) is one box.
         var merged: [Area] = []
@@ -77,7 +101,8 @@ enum ReplayPrivacy {
     /// cut short, on anything grey, and in an outlined area where the tap meets nothing the outline shows or something
     /// it can't tell: what is drawn there could be a keypad.
     static func tapAllowed(_ screen: ReplaySnapshot, x: Double, y: Double) -> Bool {
-        guard screen.whole, tapAllowed(hideKeypads(screen.nodes), x: x, y: y) else { return false }
+        guard screen.whole, let nodes = hideKeypads(screen.nodes + screen.unseen), tapAllowed(nodes, x: x, y: y)
+        else { return false }
         return screen.outlines.allSatisfy { o in
             guard covers(o.area, x, y) else { return true }
             let hit = o.nodes.filter { covers($0, x, y) }
@@ -97,10 +122,10 @@ enum ReplayPrivacy {
     }
 
     /// True when a tap at (x, y) may be kept, given the screen as it was when the finger went down (`nodes`, after
-    /// `hideKeypads`). False on anything grey: a keypad, a private area, a web view, a map or anything else that
-    /// can't be read.
+    /// `hideKeypads`). False on anything grey (a keypad, a private area, a web view, a map or anything else that can't
+    /// be read) and on a password field.
     static func tapAllowed(_ nodes: [ReplayNode], x: Double, y: Double) -> Bool {
-        !nodes.contains { $0.kind == .grey && covers($0, x, y) }
+        !nodes.contains { ($0.kind == .grey || $0.kind == .secure) && covers($0, x, y) }
     }
 
     /// `v` rounded to one decimal place.
@@ -114,71 +139,128 @@ enum ReplayPrivacy {
         return inside && n.w * n.h <= (a.r - a.l) * (a.b - a.t)
     }
 
-    /// Every area of `nodes` laid out like a keypad. Only boxes and labels count: a grid of photos isn't one.
-    private static func keypads(_ nodes: [ReplayNode]) -> [Area] {
+    /// Every area of `nodes` laid out like a keypad. Only boxes and labels count: a grid of photos isn't one. Nil when
+    /// there was too much to look through.
+    private static func keypads(_ nodes: [ReplayNode]) -> [Area]? {
+        // The window reaches at least as far as what is in it.
+        let width = nodes.map { $0.x + $0.w }.max() ?? 0
+        let height = nodes.map { $0.y + $0.h }.max() ?? 0
+        let widths = minWidth...max(maxWidth, maxWidthShare * width)
+        let heights = minHeight...max(maxHeight, maxHeightShare * height)
         var cells: [Cell] = []
         for n in nodes where n.kind == .box || n.kind == .text {
-            if keyWidths.contains(n.w) && keyHeights.contains(n.h) {
-                cells.append(Cell(x: n.x + n.w / 2, y: n.y + n.h / 2, w: n.w, h: n.h))
+            let box = n.uncut ?? [n.x, n.y, n.w, n.h]
+            if widths.contains(box[2]) && heights.contains(box[3]) {
+                cells.append(Cell(x: box[0] + box[2] / 2, y: box[1] + box[3] / 2, w: box[2], h: box[3]))
             }
         }
-        if cells.count < longRow { return [] }
+        if cells.count < minKeys { return [] }
         var found: [Area] = []
-        var seen = Set<Size>()
-        for seed in cells where seen.insert(Size(w: Int(seed.w.rounded()), h: Int(seed.h.rounded()))).inserted {
+        var search = Search(work: maxWork, pitch: max(maxPitch, maxPitchShare * height))
+        var sizes = Set<Size>()
+        var seen = Set<[Int]>()
+        for seed in cells {
+            // Widths a fifth apart find the same keys, so only one of them is tried.
+            let size = Size(w: Int((log(seed.w) / log(1.2)).rounded(.down)), h: Int(seed.h.rounded()))
+            if !sizes.insert(size).inserted { continue }
+            if !search.spend(cells.count) { return nil }
             // Keys share a height; a label's width depends on its digit ("1" is narrower than "8").
-            let alike = cells.filter {
-                abs($0.h - seed.h) <= 0.2 * seed.h && $0.w >= 0.5 * seed.w && $0.w <= 2 * seed.w
+            let alike = cells.indices.filter {
+                let c = cells[$0]
+                return abs(c.h - seed.h) <= 0.2 * seed.h && c.w >= 0.5 * seed.w && c.w <= 2 * seed.w
             }
-            if alike.count >= longRow { found += keypadsIn(alike) }
+            if alike.count < minKeys || !seen.insert(alike).inserted { continue }
+            if !addKeypads(in: alike.map { cells[$0] }, to: &found, search: &search) { return nil }
         }
         return found
     }
 
-    /// The keypads among cells of one size.
-    private static func keypadsIn(_ cells: [Cell]) -> [Area] {
-        var found: [Area] = []
+    /// Adds the keypads among cells of one size to `found`. False when that was too much work.
+    private static func addKeypads(in cells: [Cell], to found: inout [Area], search: inout Search) -> Bool {
         let rows = rowsOf(cells)
-        for row in rows where columnsOf(row).count >= longRow {
+        let centres = rows.map(columnsOf)
+        for (i, row) in rows.enumerated() where centres[i].count >= longRow {
             found.append(around(row, padX: near, padY: row.map { $0.h }.max() ?? 0))
         }
-        for template in rows {
-            for columns in evenRuns(columnsOf(template)) { found += gridsIn(rows, columns: columns) }
+        var tried = Set<[Int]>()
+        for template in centres {
+            for columns in template.count == 2 ? [template] : evenRuns(template) {
+                if !tried.insert(columns.map { Int($0.rounded()) }).inserted { continue }
+                if !search.spend(cells.count + rows.count * columns.count) { return false }
+                found += gridsIn(rows, centres: centres, columns: columns, pitch: search.pitch)
+            }
         }
-        return found
+        return true
     }
 
-    /// The blocks of rows whose cells stand in `columns` and hold enough keys to be a keypad.
-    private static func gridsIn(_ rows: [[Cell]], columns: [Double]) -> [Area] {
+    /// The blocks of rows whose keys stand in `columns` and are enough to be a keypad. `centres` are the rows' centres;
+    /// rows more than `pitch` apart aren't one block.
+    private static func gridsIn(
+        _ rows: [[Cell]], centres: [[Double]], columns: [Double], pitch: Double
+    ) -> [Area] {
         var found: [Area] = []
-        var block: [[Cell]] = []
+        var block: [Int] = []
         var keys = 0
         func finish() {
-            if block.count >= 2 && keys >= minKeys {
-                let pitch = (block[block.count - 1][0].y - block[0][0].y) / Double(block.count - 1)
-                let step = (columns[columns.count - 1] - columns[0]) / Double(columns.count - 1)
-                found.append(around(block.flatMap { $0 }, padX: step / 2, padY: pitch))
+            if let area = keypadArea(rows, centres: centres, block: block, keys: keys, columns: columns) {
+                found.append(area)
             }
             block = []
             keys = 0
         }
-        for row in rows {
-            let inColumns = row.filter { c in columns.contains { abs(c.x - $0) <= near } }
-            let count = columnsOf(inColumns).count
-            if count < 2 { continue } // a lone cell isn't part of the grid
-            if let last = block.last, row[0].y - last[0].y > maxPitch { finish() }
-            block.append(inColumns)
+        for i in rows.indices {
+            let count = matches(centres[i], columns)
+            if count < 2 { continue } // a row with one key isn't part of the grid
+            if let last = block.last, rows[i][0].y - rows[last][0].y > pitch { finish() }
+            block.append(i)
             keys += count
         }
         finish()
         return found
     }
 
+    /// The area of the keypad whose `block` of rows has `keys` keys in `columns`, or nil when they are too few. A key by
+    /// itself in its row (the 7 when 8 and 9 don't show, the 0) counts too, but only one: a list below isn't more keys.
+    private static func keypadArea(
+        _ rows: [[Cell]], centres: [[Double]], block: [Int], keys: Int, columns: [Double]
+    ) -> Area? {
+        // One fewer here, for the key by itself.
+        guard block.count >= 2, keys >= (columns.count == 2 ? minKeysOfTwo : minKeys - 1) else { return nil }
+        let top = rows[block[0]][0].y
+        let bottom = rows[block[block.count - 1]][0].y
+        let pitch = (bottom - top) / Double(block.count - 1)
+        let step = (columns[columns.count - 1] - columns[0]) / Double(columns.count - 1)
+        let reach = loner * pitch
+        let alone = rows.indices.filter { i in
+            let y = rows[i][0].y
+            return y >= top - reach && y <= bottom + reach && matches(centres[i], columns) == 1
+        }
+        if keys + min(alone.count, 1) < minKeys { return nil }
+        let pad = around(cellsIn(block.map { rows[$0] }, columns), padX: step / 2, padY: pitch)
+        return pad.with(around(cellsIn(alone.map { rows[$0] }, columns), padX: near, padY: near))
+    }
+
+    /// How many of `columns` have a centre of `xs` in them; both are sorted. A plain loop: it runs for every row and grid.
+    private static func matches(_ xs: [Double], _ columns: [Double]) -> Int {
+        var count = 0
+        var i = 0
+        for column in columns {
+            while i < xs.count && xs[i] < column - near { i += 1 }
+            if i < xs.count && xs[i] <= column + near { count += 1 }
+        }
+        return count
+    }
+
+    /// The cells of `rows` that stand in one of `columns`.
+    private static func cellsIn(_ rows: [[Cell]], _ columns: [Double]) -> [Cell] {
+        rows.flatMap { row in row.filter { c in columns.contains { abs(c.x - $0) <= near } } }
+    }
+
     /// Groups `cells` into rows by the height of their centres, top to bottom; each row is sorted left to right.
     private static func rowsOf(_ cells: [Cell]) -> [[Cell]] {
         var rows: [[Cell]] = []
         for c in cells.sorted(by: { $0.y < $1.y }) {
-            if let last = rows.last, c.y - last[0].y <= near {
+            if let last = rows.last, c.y - last[0].y <= max(near, last[0].h / 4) {
                 rows[rows.count - 1].append(c)
             } else {
                 rows.append([c])
