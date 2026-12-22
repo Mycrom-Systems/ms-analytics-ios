@@ -57,6 +57,12 @@ final class ReplayMark: UIView {
     var words: String?
 }
 
+/// A place marked `.msPrivate()`: the part of it that shows, and all of it.
+struct PrivatePlace {
+    var shows: CGRect
+    var whole: CGRect
+}
+
 /// The outline of one SwiftUI area while it is being made.
 struct OutlineDrawing {
     /// How many nodes the walk had before it.
@@ -66,7 +72,7 @@ struct OutlineDrawing {
     /// When it must be finished (`ReplayCapture.outlineClock` seconds).
     let until: CFTimeInterval
     /// The marks found: their words (nil: private) and place.
-    var marks: [(words: String?, rect: CGRect)] = []
+    var marks: [(words: String?, place: PrivatePlace)] = []
     /// Places where something is drawn that can't be told (see `ReplayOutline.unknown`).
     var unknown: [CGRect] = []
     /// True once it took too long.
@@ -76,7 +82,7 @@ struct OutlineDrawing {
 extension ReplayCapture {
     /// The longest all outlines of one capture may take, in seconds: the main thread belongs to the app.
     static let outlineSeconds = 0.008
-    /// A bar begins and ends at a multiple of this many points.
+    /// Everything in an outline begins and ends at a multiple of this many points.
     private static let barStep: CGFloat = 16
     /// How high every field in an outline is, in points.
     private static let fieldHeight: CGFloat = 48
@@ -121,12 +127,12 @@ extension ReplayCapture {
             let text: String? = unmasked && !walk.maskText ? label.text : nil
             let whole = view.convert(view.bounds, to: walk.window)
             // Its real place is kept beside the bar for the keypad search only, never sent.
-            add(walk, .text, text == nil ? Self.bar(rect) : rect, of: whole, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize),
+            add(walk, .text, rect, of: whole, fg: hex(label.textColor, for: view), fs: Double(label.font.pointSize),
                 tx: text)
         } else if view is UIImageView {
             addPicture(walk, rect, of: view.convert(view.bounds, to: walk.window), r: Double(view.layer.cornerRadius))
         } else if view is UIPickerView || (view is UIControl && !(view is UIButton)) {
-            add(walk, .box, rect, bg: Self.controlColour, r: 8)
+            add(walk, .box, rect, of: view.convert(view.bounds, to: walk.window), bg: Self.controlColour, r: 8)
         } else {
             draw(view.layer, in: view, walk: walk, rect: rect)
             visitSublayers(
@@ -182,7 +188,7 @@ extension ReplayCapture {
             if whole.height > Self.pictureHeight && whole.width <= 3 * whole.height {
                 addPicture(walk, rect, of: whole)
             } else {
-                add(walk, .text, Self.bar(rect), of: whole)
+                add(walk, .text, rect, of: whole)
                 if Double(whole.height) > ReplayPrivacy.rowHeight { walk.drawing?.unknown.append(rect) }
             }
         } else if bg == nil && !border && !(layer.sublayers ?? []).contains(where: { !$0.bounds.isEmpty }) {
@@ -193,15 +199,16 @@ extension ReplayCapture {
     /// Adds a picture that shows at `rect` and is `whole` in all. It may be one key of a keypad, so it is also a box to
     /// judge taps by; a picture higher than a key may be a whole keypad.
     private func addPicture(_ walk: Walk, _ rect: CGRect, of whole: CGRect, r: Double = 0) {
-        add(walk, .image, rect, r: r > 0 ? r : nil)
+        add(walk, .image, rect, of: whole, r: r > 0 ? r : nil)
         add(walk, .box, rect, of: whole, unseen: true)
         if Double(whole.height) > ReplayPrivacy.rowHeight { walk.drawing?.unknown.append(rect) }
     }
 
-    /// `rect` with its left and right moved out to the bars' grid.
-    private static func bar(_ rect: CGRect) -> CGRect {
-        let left = (rect.minX / barStep).rounded(.down) * barStep
-        let right = (rect.maxX / barStep).rounded(.up) * barStep
+    /// `rect` with its left and right moved out to the grid, but not out of `area`: a text's width, or that of a button
+    /// around it, would give the text away. Where it really is stays in `uncut`, which is never sent.
+    static func onGrid(_ rect: CGRect, in area: CGRect) -> CGRect {
+        let left = max((rect.minX / barStep).rounded(.down) * barStep, min(area.minX, rect.minX))
+        let right = min((rect.maxX / barStep).rounded(.up) * barStep, max(area.maxX, rect.maxX))
         return CGRect(x: left, y: rect.minY, width: right - left, height: rect.height)
     }
 
@@ -214,28 +221,26 @@ extension ReplayCapture {
     }
 
     /// Hides the `secret` places, marked `.msPrivate()`: one grey box on top of each, and nothing of what is there.
-    static func hide(_ secret: [CGRect], in walk: Walk) {
-        walk.nodes = without(secret, walk.nodes) + secret.map { node(.grey, $0) }
+    static func hide(_ secret: [PrivatePlace], in walk: Walk) {
+        walk.nodes = without(secret, walk.nodes) + secret.map { node(.grey, $0.shows) }
     }
 
     /// `nodes` without anything that reaches into a `secret` place, but for other grey boxes. A box behind the whole of it stays only when it is
-    /// bigger and also behind something else that shows: otherwise it is the private view's own background, whose
+    /// bigger, all of it, and also behind something else that shows: otherwise it is the private view's own background, whose
     /// colour may tell what was chosen.
-    private static func without(_ secret: [CGRect], _ nodes: [ReplayNode]) -> [ReplayNode] {
+    private static func without(_ secret: [PrivatePlace], _ nodes: [ReplayNode]) -> [ReplayNode] {
         if secret.isEmpty { return nodes }
-        /// Where `n` really is: a text's bar reaches further.
-        func frame(_ n: ReplayNode) -> CGRect {
-            let at = n.uncut ?? [n.x, n.y, n.w, n.h]
-            return CGRect(x: at[0], y: at[1], width: at[2], height: at[3])
-        }
-        let others = nodes.filter { n in n.kind != .box && !secret.contains { frame(n).intersects($0) } }
+        /// The rectangle of `box` (left, top, width, height).
+        func rect(_ box: [Double]) -> CGRect { CGRect(x: box[0], y: box[1], width: box[2], height: box[3]) }
+        let others = nodes.filter { n in n.kind != .box && !secret.contains { rect(n.real).intersects($0.shows) } }
         return nodes.filter { n in
-            let box = frame(n)
+            let box = rect(n.real)
+            let all = rect(n.uncut ?? n.real)
             return secret.allSatisfy { place in
-                if !box.intersects(place) { return true }
-                if n.kind == .grey { return box != place } // the same place again is one box
-                return n.kind == .box && box.contains(place) && box.width * box.height > place.width * place.height + 1
-                    && others.contains { box.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
+                if !box.intersects(place.shows) { return true }
+                if n.kind == .grey { return box != place.shows } // the same place again is one box
+                return n.kind == .box && all.contains(place.whole)
+                    && all.width * all.height > place.whole.width * place.whole.height + 1 && others.contains { box.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
             }
         }
     }
@@ -243,18 +248,20 @@ extension ReplayCapture {
     /// `nodes` with every private place replaced by one grey box on top, and the app's fixed words where it gave them
     /// (never when the site hides text).
     private static func applying(
-        _ marks: [(words: String?, rect: CGRect)], to nodes: [ReplayNode], maskText: Bool
+        _ marks: [(words: String?, place: PrivatePlace)], to nodes: [ReplayNode], maskText: Bool
     ) -> [ReplayNode] {
         var out = nodes
-        let secret = marks.filter { $0.words == nil && !$0.rect.isNull && !$0.rect.isEmpty }.map { $0.rect }
-        for mark in marks where !maskText && !mark.rect.isNull && !mark.rect.isEmpty {
+        let shown = marks.filter { !$0.place.shows.isNull && !$0.place.shows.isEmpty }
+        let secret = shown.filter { $0.words == nil }.map { $0.place }
+        for mark in shown where !maskText {
             guard let words = mark.words else { continue }
-            out.removeAll { $0.kind == .text && mark.rect.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
-            var text = node(.text, mark.rect)
+            let rect = mark.place.shows
+            out.removeAll { $0.kind == .text && rect.contains(CGPoint(x: $0.real[0] + $0.real[2] / 2, y: $0.real[1] + $0.real[3] / 2)) }
+            var text = node(.text, rect)
             text.tx = ReplayController.cut(words, maxText)
             out.append(text)
         }
-        return without(secret, out) + secret.map { node(.grey, $0) }
+        return without(secret, out) + secret.map { node(.grey, $0.shows) }
     }
 
     /// One node of `kind` at `rect`.

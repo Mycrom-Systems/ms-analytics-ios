@@ -123,9 +123,17 @@ struct ReplayNode: Equatable {
     var fs: Double? = nil
     /// The text (only on "text" nodes that may show it).
     var tx: String? = nil
-    /// The whole box when only a part of it shows (left, top, width, height); never sent. A key that is partly scrolled
-    /// away has the size of the others here.
+    /// The whole box (left, top, width, height) when only a part of it shows, or when an outline shows it wider than it
+    /// is; never sent. A key that is partly scrolled away has the size of the others here.
     var uncut: [Double]? = nil
+
+    /// Where it really shows: an outline draws texts, buttons and fields wider than they are.
+    var real: [Double] {
+        guard let all = uncut else { return [x, y, w, h] }
+        let left = max(x, all[0])
+        let top = max(y, all[1])
+        return [left, top, max(0, min(x + w, all[0] + all[2]) - left), max(0, min(y + h, all[1] + all[3]) - top)]
+    }
 
     /// The node without what is never sent, so a frame isn't new because of it.
     var sent: ReplayNode {

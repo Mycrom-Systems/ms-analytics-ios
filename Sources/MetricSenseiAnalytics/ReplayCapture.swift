@@ -115,7 +115,7 @@ final class ReplayCapture: NSObject {
         /// True inside a SwiftUI area that is one grey box: nothing in it is outlined after all.
         var inGreyArea = false
         /// The places marked `.msPrivate()` that were found outside outlines.
-        var secret: [CGRect] = []
+        var secret: [PrivatePlace] = []
         /// The outlines made so far.
         var done: [ReplayOutline] = []
 
@@ -262,10 +262,11 @@ final class ReplayCapture: NSObject {
         if let until = walk.drawing?.until, Self.outlineClock() > until { walk.drawing?.late = true }
         if view.isHidden || view.alpha < 0.01 { return }
         if let mark = view as? ReplayMark {
-            let place = view.convert(view.bounds, to: walk.window).intersection(clip)
+            let all = view.convert(view.bounds, to: walk.window)
+            let place = PrivatePlace(shows: all.intersection(clip), whole: all)
             if walk.drawing != nil {
                 walk.drawing?.marks.append((mark.words, place)) // used when the outline is finished
-            } else if mark.words == nil, !place.isNull, !place.isEmpty {
+            } else if mark.words == nil, !place.shows.isNull, !place.shows.isEmpty {
                 // It lies on top of what it hides, so that was added already. A grey area hides it again when it is done.
                 Self.hide([place], in: walk)
                 walk.secret.append(place)
@@ -301,14 +302,14 @@ final class ReplayCapture: NSObject {
         if let field = view as? UITextField {
             // Anything typed (and the placeholder) is never sent, whatever the marker says.
             let place = fieldRect(rect, full, walk, oneLine: true)
-            add(walk, field.isSecureTextEntry ? .secure : .input, place, bg: colour(of: view), r: radius(of: view))
+            add(walk, field.isSecureTextEntry ? .secure : .input, place, of: full, bg: colour(of: view), r: radius(of: view))
             return
         }
         if let textView = view as? UITextView {
             if textView.isSecureTextEntry {
-                add(walk, .secure, fieldRect(rect, full, walk, oneLine: false), bg: colour(of: view))
+                add(walk, .secure, fieldRect(rect, full, walk, oneLine: false), of: full, bg: colour(of: view))
             } else if textView.isEditable {
-                add(walk, .input, fieldRect(rect, full, walk, oneLine: false), bg: colour(of: view))
+                add(walk, .input, fieldRect(rect, full, walk, oneLine: false), of: full, bg: colour(of: view))
             } else {
                 let text: String? = unmasked && !walk.maskText ? textView.text : nil
                 add(walk, .text, rect, of: full, bg: colour(of: view), fg: hex(textView.textColor, for: view),
@@ -418,9 +419,14 @@ final class ReplayCapture: NSObject {
         fg: String? = nil, r: Double? = nil, fs: Double? = nil, tx: String? = nil, unseen: Bool = false
     ) {
         if (unseen ? walk.unseen : walk.nodes).count >= Self.maxNodes { return }
+        let real = rect
+        var rect = rect
+        if let area = walk.drawing?.area, !unseen, tx == nil, [.box, .text, .image].contains(kind) {
+            rect = Self.onGrid(real, in: area)
+        }
         var node = ReplayNode(
             kind: kind, x: Double(rect.minX), y: Double(rect.minY), w: Double(rect.width), h: Double(rect.height))
-        if let all = whole, all != rect {
+        if let all = whole ?? (rect == real ? nil : real), all != rect {
             node.uncut = [Double(all.minX), Double(all.minY), Double(all.width), Double(all.height)]
         }
         node.bg = bg

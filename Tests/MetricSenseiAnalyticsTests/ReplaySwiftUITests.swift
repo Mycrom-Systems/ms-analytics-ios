@@ -158,6 +158,18 @@ final class ReplaySwiftUITests: XCTestCase {
         }
     }
 
+    func testLargeTextsAndButtonsDontGiveTheirWidthAway() {
+        let screen = read(VStack(spacing: 20) {
+            Text("$1,234").font(.system(size: 50))
+            Button("$1,234.56") {}.buttonStyle(.borderedProminent)
+        })
+        XCTAssertGreaterThanOrEqual(inside(screen).count, 3)
+        for n in inside(screen) {
+            XCTAssertEqual(n.x.truncatingRemainder(dividingBy: 16), 0, "\(n)")
+            XCTAssertEqual((n.x + n.w).truncatingRemainder(dividingBy: 16), 0, "\(n)")
+        }
+    }
+
     func testAFieldThatGrowsWithWhatIsTypedLooksTheSame() {
         /// The field's box when it holds `value`.
         func field(_ value: String) -> [ReplayNode] {
@@ -237,6 +249,50 @@ final class ReplaySwiftUITests: XCTestCase {
             }))
         }
         XCTAssertEqual(top(true), top(false))
+    }
+
+    func testAPrivateRowScrolledPartlyAwayDoesntShowItsColour() {
+        /// A header, and a private row of which only the lower half shows under it.
+        func shown(_ chosen: Bool) -> [ReplayNode] {
+            inside(read(VStack(spacing: 0) {
+                Text("Header").frame(width: 390, height: 60)
+                VStack(spacing: 0) {
+                    Text("Yes").frame(width: 390, height: 80).background(chosen ? Color.green : Color.red).msPrivate()
+                    Text("Next").frame(height: 60)
+                }.offset(y: -40).frame(width: 390, height: 300, alignment: .top).clipped()
+                Spacer(minLength: 0)
+            }))
+        }
+        XCTAssertEqual(shown(true), shown(false))
+        XCTAssertEqual(shown(true).filter { $0.kind == .grey }.map { $0.h }, [40])
+        XCTAssertEqual(shown(true).filter { $0.kind == .text }.count, 2, "\(shown(true))")
+    }
+
+    func testAPrivateMarkAroundTabsAListOrANavigationViewHidesAllOfIt() {
+        let views = [
+            AnyView(TabView { Text("Jane").tabItem { Text("Home") } }),
+            AnyView(List(0..<20) { Text("Row \($0)") }),
+            AnyView(NavigationView { Text("Jane").navigationTitle("Account") }.navigationViewStyle(.stack)),
+        ]
+        for (i, view) in views.enumerated() {
+            read(view.msPrivate().ignoresSafeArea())
+            for screen in [again(), again(outlines: false)] {
+                XCTAssertTrue(screen.nodes.allSatisfy { $0.kind == .grey || $0.kind == .box }, "\(i) \(screen.nodes)")
+                XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 195, y: 422))
+            }
+        }
+    }
+
+    func testADrawnPadBesideAFieldKeepsNoTap() {
+        let screen = read(HStack(spacing: 0) {
+            TextField("Code", text: .constant("")).frame(width: 100, height: 40)
+            Canvas { context, size in context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray)) }
+                .frame(width: 240, height: 40)
+            Spacer(minLength: 0)
+        })
+        let field = inside(screen).first { $0.kind == .input }!
+        XCTAssertEqual(field.real[2], 100, accuracy: 1)
+        XCTAssertFalse(ReplayPrivacy.tapAllowed(screen, x: 370, y: 422), "beside both, in the field's band")
     }
 
     func testAPrivateViewIsHiddenInAGreyAreaToo() {
