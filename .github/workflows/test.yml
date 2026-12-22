@@ -1,7 +1,7 @@
-# Builds and unit-tests the SDK, and compiles it for iPhone, on a macOS runner (Swift needs one). The repository is
-# public, so GitHub's standard runners are free. To keep it cheap it runs only when Swift code, package files or this
-# workflow change, a newer push cancels the run before it, and it stops after 20 minutes. The platform's release reads
-# this workflow's result on main before it tags the SDK's version.
+# Builds and unit-tests the SDK, compiles it for iPhone and tests the screen walk in an iPhone simulator, on a macOS
+# runner (Swift needs one). The repository is public, so GitHub's standard runners are free. To keep it cheap it runs
+# only when Swift code, package files or this workflow change, a newer push cancels the run before it, and it stops
+# after 20 minutes. The platform's release reads this workflow's result on main before it tags the SDK's version.
 name: test
 
 on:
@@ -35,3 +35,9 @@ jobs:
       - run: swift test
       # ReplayCapture.swift builds only for iOS: compile it for an iPhone too.
       - run: swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0 --scratch-path "$RUNNER_TEMP/ios-build"
+      # The screen walk's own tests need real UIKit and SwiftUI views: run the tests in an iPhone simulator too.
+      - name: Test in an iPhone simulator
+        run: |
+          id=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .key as $os | .value[] | select(.name | startswith("iPhone")) | {os: $os, id: .udid}] | sort_by(.os) | last | .id')
+          xcrun simctl list devices available | grep -B20 "$id" | grep -e '--' | tail -1
+          xcodebuild test -quiet -scheme MetricSenseiAnalytics -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/dd"

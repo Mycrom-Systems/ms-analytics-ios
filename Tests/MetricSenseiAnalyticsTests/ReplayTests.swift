@@ -153,7 +153,7 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((body["st"] as? NSNumber)?.int64Value, 1_700_000_000_000)
         XCTAssertEqual(body["os"] as? String, "iOS")
         XCTAssertEqual(body["lib"] as? String, "ios")
-        XCTAssertEqual(body["sv"] as? String, "1.4.1")
+        XCTAssertEqual(body["sv"] as? String, "1.5.0")
         XCTAssertEqual(body["sw"] as? Double, 390)
         XCTAssertEqual(body["sh"] as? Double, 844)
         let f = frames(body)
@@ -404,10 +404,90 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((sent[1].body["st"] as? NSNumber)?.int64Value, 1_700_000_000_000)
     }
 
-    func testTapsAreKeptOnlyWhileRecordingInTheChunkBeingFilled() {
-        replay.addTap(x: 10, y: 10) // no open chunk yet: dropped
+    /// A finger going down now at (x, y) on `nodes` over a white background.
+    func tap(_ x: Double, _ y: Double, on nodes: [ReplayNode] = [], whole: Bool = true) {
+        replay.addTap(x: x, y: y, at: now, screen: screen(of: nodes, whole: whole))
+    }
+
+    /// A screen of `nodes` over a white background.
+    func screen(of nodes: [ReplayNode], whole: Bool = true) -> ReplaySnapshot {
+        let back = ReplayNode(kind: .box, x: 0, y: 0, w: 390, h: 844, bg: "#ffffff")
+        return ReplaySnapshot(nodes: [back] + nodes, width: 390, height: 844, whole: whole)
+    }
+
+    /// A PIN pad: 1 to 9 in three rows and the 0 under the 8; the key `pressed` is darker.
+    func pad(pressed: Int? = nil) -> [ReplayNode] {
+        (0..<10).map { i in
+            let column = i == 9 ? 1 : i % 3
+            return ReplayNode(
+                kind: .box, x: 45 + Double(column) * 110, y: 400 + Double(i / 3) * 90, w: 80, h: 80,
+                bg: i == pressed ? "#999999" : "#eeeeee")
+        }
+    }
+
+    /// The x of each tap in the first chunk sent.
+    func sentTaps() -> [Double] {
+        replay.flush()
+        let taps = (sent[0].body["taps"] as? [[String: Any]]) ?? []
+        return taps.compactMap { $0["x"] as? Double }
+    }
+
+    func testTapsOnAPinPadAreDroppedAlsoWhenItOpenedAfterTheLastFrame() {
         run(2)
-        replay.addTap(x: 100.04, y: 200.06)
+        tap(85, 440, on: pad())
+        tap(195, 710, on: pad()) // the 0
+        tap(200, 100, on: pad()) // beside the pad: kept
+        XCTAssertEqual(sentTaps(), [200])
+    }
+
+    func testTapsOnAPrivateAreaACutScreenOrFromBeforeTheRecordingAreDropped() {
+        run(2)
+        tap(100, 100, on: [ReplayNode(kind: .grey, x: 50, y: 50, w: 100, h: 100)])
+        tap(101, 100, whole: false)
+        replay.addTap(x: 102, y: 100, at: now - 60_000, screen: screen(of: []))
+        tap(103, 100)
+        XCTAssertEqual(sentTaps(), [103])
+    }
+
+    func testAPinPadIsOneGreyBoxInTheFrameSoAPressedKeyNeverShows() {
+        frame = { [unowned self] in self.screen(of: self.pad()) }
+        run(2)
+        frame = { [unowned self] in self.screen(of: self.pad(pressed: 4)) }
+        run(2)
+        replay.flush()
+        let sentFrames = frames(sent[0].body)
+        XCTAssertEqual(sentFrames.count, 1)
+        let nodes = (sentFrames.first?["n"] as? [[String: Any]]) ?? []
+        XCTAssertEqual(nodes.compactMap { $0["k"] as? String }, ["box", "grey"])
+    }
+
+    func testTheSharedCasesOfWhichTapsAreKept() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "tap_vectors", withExtension: "json"))
+        let doc = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let cases = try XCTUnwrap(doc["cases"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 10)
+        /// The number under `key`.
+        func number(_ o: [String: Any], _ key: String) throws -> Double {
+            try XCTUnwrap(o[key] as? NSNumber).doubleValue
+        }
+        for c in cases {
+            let raw = try XCTUnwrap(c["nodes"] as? [[String: Any]])
+            let nodes = ReplayPrivacy.hideKeypads(try raw.map { n in
+                ReplayNode(
+                    kind: try XCTUnwrap(ReplayNodeKind(rawValue: n["k"] as? String ?? "")),
+                    x: try number(n, "x"), y: try number(n, "y"), w: try number(n, "w"), h: try number(n, "h"))
+            })
+            for t in try XCTUnwrap(c["taps"] as? [[String: Any]]) {
+                let kept = ReplayPrivacy.tapAllowed(nodes, x: try number(t, "x"), y: try number(t, "y"))
+                XCTAssertEqual(kept, t["keep"] as? Bool, "\(c["name"] ?? ""): \(t)")
+            }
+        }
+    }
+
+    func testTapsAreKeptOnlyWhileRecordingInTheChunkBeingFilled() {
+        tap(10, 10) // no open chunk yet: dropped
+        run(2)
+        tap(100.04, 200.06)
         replay.flush()
         let taps = (sent[0].body["taps"] as? [[String: Any]]) ?? []
         XCTAssertEqual(taps.count, 1)

@@ -6,6 +6,9 @@
 //   - UILabel (and read-only UITextView) text is included only when the view or an ancestor carries the unmask
 //     marker (an accessibilityIdentifier starting "ms-unmask", which `Analytics.unmask(view)` sets) and the site's
 //     maskText is off. Otherwise the label is a "text" box with no text and no length.
+//   - A view with the private marker (an accessibilityIdentifier starting "ms-private", which
+//     `Analytics.markPrivate(view)` sets) is one "grey" box covering everything in it. Nothing inside is read, and it
+//     wins over the unmask marker.
 //   - WKWebView, maps, video and camera layers, GPU views and remote views (system sheets) are "grey".
 //   - UIImageView is an "image" box (never its pixels). The keyboard, when shown, is a grey box.
 //   - Hidden, transparent, zero-size and off-screen views (and their subviews) are skipped.
@@ -14,8 +17,10 @@
 //     on every capture (once a second), which is not cheap, so it isn't done. UIKit views inside SwiftUI (a
 //     TextField's UITextField, a UIViewRepresentable, a map, a web view) are still walked and drawn on top with
 //     their own kinds.
+//   - When the walk is stopped by its limit on views, the whole window is grey: what wasn't looked at may be private.
 // Taps are watched by a gesture recognizer on the key window that never recognizes anything: it can't take a touch
-// from the app or block another gesture. No method swizzling.
+// from the app or block another gesture. No method swizzling. The screen is read when the finger goes down, before
+// the app reacts, and a tap on anything grey is dropped (ReplayPrivacy.swift).
 //
 // ReplayController (Replay.swift) decides when to call this (at most once a second, only with consent, only for a
 // sampled session) and checks the nodes again before anything is sent. Only on iOS (UIKit); `swift build` on macOS
@@ -39,6 +44,10 @@ final class ReplayCapture: NSObject {
     static let maxVisits = 5000
     /// The marker that unmasks a view's text and its subviews' text.
     static let marker = "ms-unmask"
+    /// The marker of a private area: one grey box, nothing in it read.
+    static let privateMarker = "ms-private"
+    /// A tap's screen is read only this soon after a frame, in seconds: no frame lately means nothing is recorded.
+    private static let recordingFor = 3.0
 
     /// Class names (of a view or a superclass) that can't be read or may be private: shown as grey boxes.
     private static let greyViews: Set<String> = [
@@ -66,14 +75,19 @@ final class ReplayCapture: NSObject {
     private static var kindCache: [ObjectIdentifier: ClassKind] = [:]
     /// Views `Analytics.unmask` marked that already had an accessibilityIdentifier of the app's own (kept as is).
     private static let unmaskedViews = NSHashTable<UIView>.weakObjects()
+    /// The same for views `Analytics.markPrivate` marked.
+    private static let privateViews = NSHashTable<UIView>.weakObjects()
 
     /// The keyboard's frame in screen coordinates while it is shown, else .zero.
     private var keyboardFrame: CGRect = .zero
+    /// When the last frame was asked for; nil before the first.
+    private var lastFrameAt: Date?
     /// Watches taps on the key window without taking them.
     private let tapObserver: TapObserver
-    /// Called on the main thread with each tap's position in window points; set by `Analytics`. Kept here (not on
-    /// the recognizer) so code outside UIKit's main-actor classes can set it.
-    static var onTap: ((Double, Double) -> Void)?
+    /// Called on the main thread with each tap's position in window points, when the finger went down (ms epoch) and
+    /// the screen at that moment; set by `Analytics`. Kept here (not on the recognizer) so code outside UIKit's
+    /// main-actor classes can set it.
+    static var onTap: ((Double, Double, Int64, ReplaySnapshot) -> Void)?
 
     /// The state of one walk: the nodes so far, the views looked at, the window and the masking rule.
     private final class Walk {
@@ -140,18 +154,51 @@ final class ReplayCapture: NSObject {
         }
     }
 
+    /// Marks `view` (and everything inside it) as private. Main thread only. As `markUnmasked`: a view with an
+    /// accessibilityIdentifier of its own keeps it and is remembered here instead.
+    static func markPrivate(_ view: UIView) {
+        if let id = view.accessibilityIdentifier, !id.isEmpty, !id.hasPrefix(marker) {
+            if !id.hasPrefix(privateMarker) { privateViews.add(view) }
+        } else {
+            view.accessibilityIdentifier = privateMarker
+        }
+    }
+
+    /// The screen under a finger that just went down, with no text read; nil when nothing is being recorded.
+    func screenForTap() -> ReplaySnapshot? {
+        guard let last = lastFrameAt, abs(last.timeIntervalSinceNow) < Self.recordingFor
+        else { return nil }
+        return read(maskText: true)
+    }
+
+    /// The current screen for a frame (see `read`), noting that replay is recording.
+    func snapshot(maskText: Bool) -> ReplaySnapshot? {
+        lastFrameAt = Date()
+        return read(maskText: maskText)
+    }
+
     /// The current screen, or nil when the app isn't in the foreground or has no key window. Main thread only.
     /// `maskText` true means no text is read at all. Never throws; also (re)attaches the tap observer to the key
     /// window, so taps are seen while replay records.
-    func snapshot(maskText: Bool) -> ReplaySnapshot? {
+    private func read(maskText: Bool) -> ReplaySnapshot? {
         guard let app = Self.application(), app.applicationState == .active, let window = Self.keyWindow(app)
         else { return nil }
         if tapObserver.view !== window {
             tapObserver.view?.removeGestureRecognizer(tapObserver)
             window.addGestureRecognizer(tapObserver)
         }
+        return read(window: window, maskText: maskText)
+    }
+
+    /// What `window` shows. Main thread only; separate from `read(maskText:)` so tests can pass a window of their own.
+    func read(window: UIWindow, maskText: Bool) -> ReplaySnapshot {
         let walk = Walk(window: window, maskText: maskText)
         visit(window, walk: walk, clip: window.bounds, unmaskedAbove: false)
+        let whole = !walk.full
+        if walk.visits >= Self.maxVisits {
+            if walk.nodes.count >= Self.maxNodes { walk.nodes.removeLast() }
+            add(walk, .grey, window.bounds)
+        }
         if !keyboardFrame.isEmpty {
             let rect = window.convert(keyboardFrame, from: window.screen.coordinateSpace)
                 .intersection(window.bounds)
@@ -161,7 +208,7 @@ final class ReplayCapture: NSObject {
             }
         }
         let size = window.windowScene?.screen.bounds.size ?? window.bounds.size
-        return ReplaySnapshot(nodes: walk.nodes, width: Double(size.width), height: Double(size.height))
+        return ReplaySnapshot(nodes: walk.nodes, width: Double(size.width), height: Double(size.height), whole: whole)
     }
 
     /// The app object, looked up by name so this file also builds into app extensions (where
@@ -185,7 +232,13 @@ final class ReplayCapture: NSObject {
     private func visit(_ view: UIView, walk: Walk, clip: CGRect, unmaskedAbove: Bool) {
         if walk.full { return }
         walk.visits += 1
-        if view.isHidden || view.alpha < 0.01 || view.bounds.width <= 0 || view.bounds.height <= 0 { return }
+        if view.isHidden || view.alpha < 0.01 { return }
+        if Self.isPrivate(view) {
+            let area = areaCovered(by: view, walk: walk).intersection(clip)
+            if !area.isNull && !area.isEmpty { add(walk, .grey, area) }
+            return
+        }
+        if view.bounds.width <= 0 || view.bounds.height <= 0 { return }
         let full = view.convert(view.bounds, to: walk.window)
         let rect = full.intersection(clip)
         if rect.isNull || rect.isEmpty { return }
@@ -242,6 +295,21 @@ final class ReplayCapture: NSObject {
         visitSubviews(of: view, walk: walk, clip: view.clipsToBounds ? rect : clip, unmasked: unmasked)
     }
 
+    /// The window area `view` and everything visible in it covers. A subview may stick out of its parent, or the
+    /// parent may have no size of its own, so the view's own box isn't enough to hide a private area.
+    private func areaCovered(by view: UIView, walk: Walk) -> CGRect {
+        var area = view.convert(view.bounds, to: walk.window)
+        if view.clipsToBounds { return area }
+        for sub in view.subviews where !sub.isHidden && sub.alpha >= 0.01 {
+            if walk.visits >= Self.maxVisits { return walk.window.bounds }
+            walk.visits += 1
+            let inner = areaCovered(by: sub, walk: walk)
+            if inner.isEmpty { continue }
+            area = area.isEmpty ? inner : area.union(inner)
+        }
+        return area
+    }
+
     /// Visits `view`'s subviews in drawing order, stopping at the caps.
     private func visitSubviews(of view: UIView, walk: Walk, clip: CGRect, unmasked: Bool) {
         for sub in view.subviews {
@@ -273,6 +341,13 @@ final class ReplayCapture: NSObject {
     private static func hasMarker(_ view: UIView) -> Bool {
         if let id = view.accessibilityIdentifier, id.hasPrefix(marker) { return true }
         return unmaskedViews.contains(view)
+    }
+
+    /// True when the view is marked private (its accessibilityIdentifier starts "ms-private", or
+    /// `Analytics.markPrivate` remembered it).
+    private static func isPrivate(_ view: UIView) -> Bool {
+        if let id = view.accessibilityIdentifier, id.hasPrefix(privateMarker) { return true }
+        return privateViews.contains(view)
     }
 
     /// What `view`'s class is (see `ClassKind`), from its class names and its layer's; cached per class, except a
@@ -360,29 +435,37 @@ final class ReplayCapture: NSObject {
     }
 }
 
-/// A gesture recognizer that only watches: it notes where a short touch (a tap) ended and then fails, so it never
+/// A gesture recognizer that only watches: it notes where a short touch (a tap) began and then fails, so it never
 /// takes a touch from the app, never delays one and can't be prevented by or prevent another gesture.
 final class TapObserver: UIGestureRecognizer {
     /// Where the first finger went down, in window points; nil when no touch is being watched.
     private var start: CGPoint?
+    /// When it went down (ms epoch), and the screen at that moment (nil: nothing is being recorded).
+    private var startedAt: Int64 = 0
+    private var screen: ReplaySnapshot?
 
-    /// Notes where the first finger went down.
+    /// Notes where the first finger went down, and the screen before the app reacts to it.
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        if start == nil, let touch = touches.first { start = touch.location(in: nil) }
+        if start == nil, let touch = touches.first {
+            start = touch.location(in: nil)
+            startedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            screen = ReplayCapture.shared.screenForTap()
+        }
     }
 
     /// A touch that ends close to where it began (under 10 points away) is a tap. Then the recognizer fails, so
     /// it never recognizes anything.
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        if let s = start, let touch = touches.first {
+        if let s = start, let screen = screen, let touch = touches.first {
             let p = touch.location(in: nil)
             let dx = Double(p.x - s.x)
             let dy = Double(p.y - s.y)
-            if dx * dx + dy * dy < 100 { ReplayCapture.onTap?(Double(p.x), Double(p.y)) }
+            if dx * dx + dy * dy < 100 { ReplayCapture.onTap?(Double(s.x), Double(s.y), startedAt, screen) }
         }
         start = nil
+        screen = nil
         state = .failed
     }
 
@@ -390,6 +473,7 @@ final class TapObserver: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
         start = nil
+        screen = nil
         state = .failed
     }
 
@@ -397,6 +481,7 @@ final class TapObserver: UIGestureRecognizer {
     override func reset() {
         super.reset()
         start = nil
+        screen = nil
     }
 
     /// Never stops another gesture.

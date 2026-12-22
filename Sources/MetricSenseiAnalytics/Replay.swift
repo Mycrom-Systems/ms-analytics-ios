@@ -129,6 +129,8 @@ struct ReplaySnapshot {
     var width: Double
     /// The screen's height in points ("sh").
     var height: Double
+    /// False when a limit cut the walk short: a keypad or a private area may be missing, so no tap may be judged by it.
+    var whole: Bool = true
 }
 
 /// What /v1/app/replay answered: the HTTP status and the Retry-After wait in milliseconds, when it gave one.
@@ -417,12 +419,18 @@ final class ReplayController {
         self.active = active
     }
 
-    /// A tap at (x, y) screen points; kept only while a chunk is being recorded.
-    func addTap(x: Double, y: Double) {
+    /// A finger that went down at (x, y) screen points at time `at` (ms epoch), with `screen` as it was at that
+    /// moment. Kept only while a chunk is being recorded and only when it can't give away what was typed: a tap on
+    /// anything grey (a keypad, a private area, a web view), or on a screen that was cut short, is dropped.
+    func addTap(x: Double, y: Double, at: Int64, screen: ReplaySnapshot) {
+        guard screen.whole, ReplayPrivacy.tapAllowed(ReplayPrivacy.hideKeypads(screen.nodes), x: x, y: y)
+        else { return }
         guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
         guard self.open === open, open.taps.count < Self.maxTaps else { return }
-        open.taps.append(["at": deps.clock(), "x": px, "y": py])
+        // A tap from before this recording began belongs to no chunk of it.
+        guard let start = recording?.st, at >= start else { return }
+        open.taps.append(["at": at, "x": px, "y": py])
     }
 
     /// The timer's step (about once a second): closes a chunk that is due, uploads what may be uploaded, then asks
@@ -496,7 +504,7 @@ final class ReplayController {
     private func addSnapshot(_ snapshot: ReplaySnapshot?, generation gen: Int) {
         guard let snapshot = snapshot, gen == generation, recordingNow(), let s = settings else { return }
         if snapshot.width > 0 && snapshot.height > 0 { setScreenSize(width: snapshot.width, height: snapshot.height) }
-        let nodes = Self.clean(snapshot.nodes, maskText: s.maskText)
+        let nodes = ReplayPrivacy.hideKeypads(Self.clean(snapshot.nodes, maskText: s.maskText))
         if lastScreen == screenName && lastNodes == nodes { return }
         lastScreen = screenName
         lastNodes = nodes
@@ -530,7 +538,7 @@ final class ReplayController {
         if rec.seq >= Self.maxSeq { stoppedSessions.insert(rec.sid) }
         let body: [String: Any] = [
             "wv": 1, "site": site, "app": app, "sid": rec.sid, "vid": rec.vid, "tab": tab, "seq": seq, "st": rec.st,
-            "os": deps.os, "lib": "ios", "sv": "1.4.1", "sw": screenW, "sh": screenH,
+            "os": deps.os, "lib": "ios", "sv": "1.5.0", "sw": screenW, "sh": screenH,
             "frames": chunk.frames, "taps": chunk.taps,
         ]
         guard JSONSerialization.isValidJSONObject(body), let data = try? JSONSerialization.data(withJSONObject: body),
