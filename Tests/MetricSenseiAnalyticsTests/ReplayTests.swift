@@ -240,6 +240,7 @@ final class ReplayTests: XCTestCase {
     }
 
     func testAFrameWithAnOutlineIsMarkedAndAnyOtherIsNot() {
+        replay.applySettings(["on": true, "sample": 100, "maskText": false, "outlines": true] as [String: Any])
         run(1)
         frame = { [unowned self] in
             var screen = self.screen(with: "outlined")
