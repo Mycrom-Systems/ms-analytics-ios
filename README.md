@@ -91,10 +91,9 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   can never be unmasked.
 - Images are placeholder boxes. Web views, maps, camera previews, video, GPU views, system sheets (payment, share)
   and the on-screen keyboard are plain grey boxes.
-- SwiftUI: SwiftUI draws its views through private layers that can't be read cheaply, so a SwiftUI screen (any
-  `UIHostingController` area) is one grey box. UIKit views inside it (a `TextField`, a `UIViewRepresentable`, a map)
-  are still shown on top with their own kinds. Reading SwiftUI's accessibility tree instead would make SwiftUI
-  build it once a second, which costs too much. Screen names are still recorded; taps on a grey area are not.
+- SwiftUI: a SwiftUI screen (any `UIHostingController` area) is one grey box, with the UIKit views inside it (a
+  `TextField`, a `UIViewRepresentable`, a map) shown on top with their own kinds. When the site turned on "Show SwiftUI
+  and Compose screens" for the app it is an outline instead (next section). Taps on a grey area are not recorded.
 - Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
   delays or cancels a touch. No method swizzling. A tap on anything grey is dropped, judged by the screen at the
   moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened. No tap is
@@ -106,6 +105,37 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
+
+### Outlines of SwiftUI screens
+With "Show SwiftUI and Compose screens" on (off by default), a SwiftUI screen is recorded as bars where its texts are,
+and boxes for its buttons, pictures and fields. What leaves the phone:
+- A text is a bar. The left and right of bars, boxes and pictures are rounded outwards, so a width doesn't give the
+  words away. The SDK never reads the words SwiftUI shows. `.msUnmask("Checkout")` shows
+  the words you write there, at the text's exact width, which can only be fixed ones: a name, a message or an account detail doesn't compile. The
+  site's "mask all text" setting overrides it.
+- A field someone types in is one empty box as wide as the SwiftUI area, the same empty or full. What stands beside or
+  under a field that grows still moves with it, and hints at how much was typed: mark such a field and what is around it
+  private.
+- `.msPrivate()` hides a view and everything in it, also while the area is grey: one grey box, no tap recorded, and
+  nothing of what is in it is kept. The boxes and colours behind it aren't shown either: they may be its own. Put it after
+  modifiers that move or grow the view, such as `.offset` and `.scaleEffect`, or what is moved out of its place shows.
+- Fill colours are sent. So a checkbox you draw yourself shows if it is ticked, a progress bar how far it is, and
+  boxes for a code how many there are. Mark those private when that is personal.
+- A tap is kept only on a text, button, row or picture up to 72 points high. Anything drawn higher could be a keypad.
+  A pad drawn row by row isn't noticed: each row looks like a line of a list, and taps on it are recorded. Mark it private.
+- A screen that can't be read whole, or not fast enough (8 thousandths of a second for all of it), is one grey box that
+  time.
+
+```swift
+Text("Checkout").msUnmask("Checkout")
+PinPad().msPrivate()
+```
+
+An outline still shows how a screen is laid out, how many rows a list has and where someone tapped. So mark these
+private: PIN pads and code entry, always, card and health details, and screens where the choice itself is personal. The
+PIN pads listed above as not found (keys in a ring, shifted rows, fewer than seven keys on screen) were safe while
+SwiftUI was one grey box; in an outline taps on their keys are recorded unless you mark them. Name screens yourself with fixed words: never put a name, message or account
+detail in a screen name.
 
 ### What to declare in the App Store privacy label
 - **Usage Data > Product Interaction** (screens, events, taps and replay wireframes). Purpose: Analytics. Not used

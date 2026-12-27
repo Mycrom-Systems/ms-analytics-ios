@@ -98,7 +98,7 @@ final class ReplayTests: XCTestCase {
         self.prefs = prefs
         let deps = ReplayDependencies(
             clock: { [unowned self] in self.now },
-            capture: { [unowned self] _, done in
+            capture: { [unowned self] _, _, done in
                 self.captures += 1
                 done(self.frame())
             },
@@ -155,7 +155,7 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual((body["st"] as? NSNumber)?.int64Value, 1_700_000_000_000)
         XCTAssertEqual(body["os"] as? String, "iOS")
         XCTAssertEqual(body["lib"] as? String, "ios")
-        XCTAssertEqual(body["sv"] as? String, "1.5.0")
+        XCTAssertEqual(body["sv"] as? String, "1.6.0")
         XCTAssertEqual(body["sw"] as? Double, 390)
         XCTAssertEqual(body["sh"] as? Double, 844)
         let f = frames(body)
@@ -237,6 +237,20 @@ final class ReplayTests: XCTestCase {
         XCTAssertGreaterThan(replay.unsentChunks, 0)
         replay.reset()
         XCTAssertEqual(replay.unsentChunks, 0)
+    }
+
+    func testAFrameWithAnOutlineIsMarkedAndAnyOtherIsNot() {
+        replay.applySettings(["on": true, "sample": 100, "maskText": false, "outlines": true] as [String: Any])
+        run(1)
+        frame = { [unowned self] in
+            var screen = self.screen(with: "outlined")
+            screen.outlines = [ReplayOutline(area: screen.nodes[0], nodes: [], unknown: [])]
+            return screen
+        }
+        run(1)
+        replay.flush()
+        let frames = sent.first?.body["frames"] as? [[String: Any]]
+        XCTAssertEqual(frames?.map { $0["ol"] as? Int }, [nil, 1])
     }
 
     func testAFrameCapturedWhileConsentWasWithdrawnIsThrownAway() {
@@ -502,7 +516,7 @@ final class ReplayTests: XCTestCase {
     func testNoTapIsKeptBeforeTheSiteAnsweredInThisRun() {
         // Settings and consent kept from an earlier run: frames are recorded, taps aren't yet.
         replay = ReplayController(deps: ReplayDependencies(
-            clock: { [unowned self] in self.now }, capture: { [unowned self] _, done in done(self.frame()) },
+            clock: { [unowned self] in self.now }, capture: { [unowned self] _, _, done in done(self.frame()) },
             send: { [unowned self] url, body, done in
                 let json = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any]) ?? [:]
                 self.sent.append((url: url, body: json, size: body.count))
@@ -518,6 +532,41 @@ final class ReplayTests: XCTestCase {
         tap(200, 100)
         replay.flush()
         XCTAssertEqual((sent[0].body["taps"] as? [[String: Any]])?.map { $0["x"] as? Double }, [200])
+    }
+
+    /// A screen that is one outline of a button.
+    private func outlined() -> ReplaySnapshot {
+        let area = ReplayNode(kind: .box, x: 0, y: 0, w: 390, h: 844)
+        var key = ReplayNode(kind: .text, x: 80, y: 80, w: 64, h: 40)
+        key.uncut = [81, 80, Double(50 + captures), 40]
+        return ReplaySnapshot(
+            nodes: [area, key], width: 390, height: 844,
+            outlines: [ReplayOutline(area: area, nodes: [key], unknown: [])])
+    }
+
+    func testAnOutlineAndItsTapsAreMarkedAndStopWithTheSettingAndTheSite() {
+        let on: [String: Any] = ["on": true, "sample": 100, "maskText": false, "outlines": true]
+        replay = make(Self.on, consent: true)
+        frame = { [unowned self] in self.outlined() }
+        run(1) // the setting is off: such a frame isn't kept
+        replay.applySettings(on)
+        run(3) // where a hidden text really ends changes each time, and makes no new frame
+        replay.addTap(x: 100, y: 100, at: now, screen: outlined())
+        replay.addTap(x: 200, y: 400, at: now, screen: outlined()) // on nothing the outline shows
+        replay.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])
+        replay.addTap(x: 101, y: 100, at: now, screen: outlined())
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(frames(sent[0].body).map { $0["ol"] as? Int }, [1])
+        let taps = sent[0].body["taps"] as? [[String: Any]]
+        XCTAssertEqual(taps?.map { $0["x"] as? Double }, [100])
+        XCTAssertEqual(taps?.map { $0["ol"] as? Int }, [1])
+        // Another site: outlines and text wait for its own answer.
+        replay.applySettings(on)
+        replay.configure(site: "MS-APP00002", app: "com.acme.shop", host: "https://h")
+        run(2)
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
     }
 
     func testAScreenWithTooMuchToLookThroughForKeypadsIsGreyAndKeepsNoTap() {
@@ -554,8 +603,8 @@ final class ReplayTests: XCTestCase {
 
     func testTextStaysHiddenAfterALaunchUntilTheSiteAnswers() {
         let r = ReplayController(deps: ReplayDependencies(
-            clock: { 0 }, capture: { _, done in done(nil) }, send: { _, _, _ in }, session: { (sid: "", vid: "") },
-            prefs: FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: false), consent: true),
+            clock: { 0 }, capture: { _, _, done in done(nil) }, send: { _, _, _ in }, session: { (sid: "", vid: "") },
+            prefs: FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: false, outlines: true), consent: true),
             os: "iOS", randomHex: { String(repeating: "1", count: $0) }))
         XCTAssertEqual(r.settings, ReplaySettings(on: true, sample: 100, maskText: true))
         r.applySettings(["on": true, "sample": 100, "maskText": false] as [String: Any])
@@ -567,7 +616,7 @@ final class ReplayTests: XCTestCase {
         let prefs = FakeReplayPrefs(settings: ReplaySettings(on: true, sample: 100, maskText: true), consent: true)
         let r = ReplayController(deps: ReplayDependencies(
             clock: { [unowned self] in self.now },
-            capture: { [unowned self] maskText, done in
+            capture: { [unowned self] maskText, _, done in
                 asked.append(maskText)
                 done(self.screen(with: "secret"))
             },
@@ -616,6 +665,7 @@ final class ReplayTests: XCTestCase {
         XCTAssertNil(ReplaySettings.parse(nil))
         XCTAssertNil(ReplaySettings.parse([1]))
         XCTAssertNil(ReplaySettings.parse("on"))
+        XCTAssertEqual(ReplaySettings.parse(["outlines": true])?.outlines, true)
         let clamped: [String: Any] = ["on": true, "sample": 150, "maskText": "no"]
         XCTAssertEqual(ReplaySettings.parse(clamped), ReplaySettings(on: true, sample: 100, maskText: true))
         let wrong: [String: Any] = ["on": "yes"]
