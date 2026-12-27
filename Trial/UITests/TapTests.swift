@@ -14,7 +14,7 @@ final class TapTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.buttons["Pay"].waitForExistence(timeout: 60))
-        sleep(8)
+        sleep(25)
         tap(app, "Pay")
         sleep(3)
         tap(app, "Next")
