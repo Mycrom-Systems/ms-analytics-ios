@@ -347,6 +347,18 @@ final class ReplayController {
         var seq: Int
     }
 
+    /// The last frame kept, and the settings it was last seen with.
+    private struct StillFrame {
+        /// The frame as sent: `{"at", "s", "n"}` and, with outlines, `"ol"`.
+        let frame: [String: Any]
+        /// The frame's size as JSON, in bytes.
+        let bytes: Int
+        /// When it was taken (ms epoch).
+        let at: Int64
+        /// The settings it was last seen with: under others the screen may look different.
+        var settings: ReplaySettings
+    }
+
     private let deps: ReplayDependencies
     /// This app launch's "tab" ID: 8 hexadecimal characters.
     let tab: String
@@ -377,6 +389,8 @@ final class ReplayController {
     /// The last frame kept (screen name and nodes), to skip a frame when nothing changed.
     private var lastScreen: String?
     private var lastNodes: [ReplayNode]?
+    /// The same frame as it was sent, for a tap on a screen that has stood still since its chunk was closed.
+    private var still: StillFrame?
     /// True while a capture is on its way (the main thread may be slow; captures never overlap).
     private var capturing = false
     /// True while a chunk is on its way; chunks go one at a time, in order.
@@ -478,11 +492,13 @@ final class ReplayController {
         let outlined = !screen.outlines.isEmpty
         guard answered, !outlined || settings?.outlines == true, ReplayPrivacy.tapAllowed(screen, x: x, y: y)
         else { return }
-        guard let open = open, let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
+        let before = open
+        guard let px = Self.num(x), let py = Self.num(y), recordingNow() else { return }
         // recordingNow() may have closed the open chunk (a new session): only add to the chunk still open.
-        guard self.open === open, open.taps.count < Self.maxTaps else { return }
+        guard self.open === before else { return }
         // A tap from before this recording began belongs to no chunk of it.
-        guard let start = recording?.st, at >= start else { return }
+        guard let start = recording?.st, at >= start, let open = before ?? reopen(at: at) else { return }
+        guard open.taps.count < Self.maxTaps else { return }
         var tap: [String: Any] = ["at": at, "x": px, "y": py]
         // Marks a tap judged by an outline: its frame may be in an earlier chunk.
         if outlined { tap["ol"] = 1 }
@@ -523,6 +539,7 @@ final class ReplayController {
         unsent.removeAll()
         lastScreen = nil
         lastNodes = nil
+        still = nil
     }
 
     /// True when the session the events are in now may be recorded; starts its recording when it is new.
@@ -538,6 +555,7 @@ final class ReplayController {
             recording = Recording(sid: ids.sid, vid: ids.vid, st: deps.clock(), seq: 0)
             lastScreen = nil
             lastNodes = nil
+            still = nil
         }
         return true
     }
@@ -565,10 +583,15 @@ final class ReplayController {
         let shown = ReplayPrivacy.hideKeypads(Self.clean(snapshot.nodes, maskText: s.maskText))
             ?? [ReplayNode(kind: .grey, x: 0, y: 0, w: snapshot.width, h: snapshot.height)]
         let nodes = shown.map { $0.sent }
-        if lastScreen == screenName && lastNodes == nodes { return }
+        if lastScreen == screenName && lastNodes == nodes {
+            still?.settings = s // it looks the same under these
+            return
+        }
         lastScreen = screenName
         lastNodes = nodes
-        var frame: [String: Any] = ["at": deps.clock(), "s": screenName, "n": nodes.map { $0.json }]
+        still = nil
+        let at = deps.clock()
+        var frame: [String: Any] = ["at": at, "s": screenName, "n": nodes.map { $0.json }]
         // Marks a frame with outlines, so the server can make it grey when the site has turned them off since.
         if !snapshot.outlines.isEmpty { frame["ol"] = 1 }
         guard let encoded = try? JSONSerialization.data(withJSONObject: frame) else { return }
@@ -586,7 +609,22 @@ final class ReplayController {
         }
         chunk.frames.append(frame)
         chunk.bytes += bytes
+        still = StillFrame(frame: frame, bytes: bytes, at: at, settings: s)
         if chunk.frames.count >= Self.maxFrames { close() }
+    }
+
+    /// Opens a chunk for a tap at time `at` on a screen that hasn't changed since its chunk was closed: it starts with
+    /// that same frame again, because a chunk needs one. nil when there is none, or when the app has gone to another
+    /// screen or the site changed its settings since (the next frame isn't taken yet).
+    private func reopen(at: Int64) -> OpenChunk? {
+        guard let still = still, at >= still.at, still.settings == settings, lastScreen == screenName else { return nil }
+        let chunk = OpenChunk(started: deps.clock())
+        var frame = still.frame
+        frame["at"] = at
+        chunk.frames.append(frame)
+        chunk.bytes = still.bytes
+        open = chunk
+        return chunk
     }
 
     /// Turns the open chunk into an upload, keeping at most `maxUnsent`; stops the recording after seq 299.
