@@ -1,0 +1,31 @@
+# The trial app: a small made-up app that uses the package beside it, and a UI test that taps it like a person.
+name: KitTry
+options: { bundleIdPrefix: com.metricsensei }
+packages: { Kit: { path: .. } }
+settings: { base: { CODE_SIGNING_ALLOWED: "NO", SWIFT_VERSION: "5.0", IPHONEOS_DEPLOYMENT_TARGET: "16.0" } }
+targets:
+  KitTry:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.metricsensei.kittry } }
+    dependencies: [{ package: Kit, product: MetricSenseiAnalytics }]
+    info:
+      path: App/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - { UISceneConfigurationName: Main, UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate }
+  KitTryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings: { base: { GENERATE_INFOPLIST_FILE: "YES" } }
+    dependencies: [{ target: KitTry }]
+schemes:
+  KitTry:
+    build: { targets: { KitTry: all, KitTryUITests: [test] } }
+    test: { targets: [KitTryUITests] }
