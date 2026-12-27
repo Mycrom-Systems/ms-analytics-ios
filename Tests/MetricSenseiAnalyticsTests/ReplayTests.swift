@@ -456,6 +456,39 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual(sentTaps(), [200])
     }
 
+    func testATapOnAScreenThatStoodStillPastItsChunkIsKeptWithThatScreen() {
+        frame = { [unowned self] in self.screen(of: self.pad()) }
+        run(30)
+        XCTAssertEqual(sent.count, 1, "a still screen makes one chunk")
+        tap(85, 440, on: pad()) // on the pad: dropped, and makes no chunk
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
+        let at = now
+        tap(200, 100, on: pad())
+        tap(201, 100, on: pad())
+        replay.flush()
+        XCTAssertEqual(seqs, [0, 1])
+        let again = frames(sent[1].body)
+        XCTAssertEqual(again.map { ($0["at"] as? NSNumber)?.int64Value }, [at])
+        XCTAssertEqual(again.first?["n"] as? NSArray, frames(sent[0].body).first?["n"] as? NSArray)
+        XCTAssertEqual((sent[1].body["taps"] as? [[String: Any]])?.map { $0["x"] as? Double }, [200, 201])
+    }
+
+    func testAStillScreenIsNotRepeatedForATapOnAnotherScreenOrUnderOtherSettings() {
+        frame = { [unowned self] in self.screen(of: []) }
+        run(30)
+        replay.setScreen("Next") // its first frame isn't taken yet
+        tap(100, 100)
+        replay.setScreen("Home")
+        replay.applySettings(["on": true, "sample": 100, "maskText": true] as [String: Any])
+        tap(101, 100)
+        replay.setConsent(false)
+        replay.setConsent(true)
+        tap(102, 100)
+        replay.flush()
+        XCTAssertEqual(sent.count, 1)
+    }
+
     func testTapsOnAPrivateAreaACutScreenOrFromBeforeTheRecordingAreDropped() {
         run(2)
         tap(100, 100, on: [ReplayNode(kind: .grey, x: 50, y: 50, w: 100, h: 100)])
