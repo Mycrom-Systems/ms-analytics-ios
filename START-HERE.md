@@ -10,14 +10,15 @@ do the same, keep them in step.
 
 ## Layout
 - `Sources/MetricSenseiAnalytics/`: `Analytics.swift` (public API, events, opt-out, wiring), `Replay.swift`
-  (replay logic, no UIKit: settings, consent, sampling, chunks, upload), `ReplayCapture.swift` (iOS only: the
-  UIView walk, masking, keyboard, taps), `PrivacyInfo.xcprivacy`.
+  (replay logic, no UIKit: settings, consent, sampling, chunks, upload), `ReplayPrivacy.swift` (keypad
+  detection, which taps are kept), `ReplayCapture.swift` (iOS only: the UIView walk, masking, keyboard, taps), `PrivacyInfo.xcprivacy`.
 - `Tests/MetricSenseiAnalyticsTests/`: `AnalyticsTests.swift`, `ReplayTests.swift` (port of React Native's
-  replay tests), `Resources/hash_vectors.json` (copy of ms-analytics `tests/data/app_sdk/hash_vectors.json`).
+  replay tests), `Resources/hash_vectors.json` and `tap_vectors.json` (copies of the files in ms-analytics
+  `tests/data/app_sdk/`).
 
 ## Build and tests
 - On a Mac: `swift build && swift test` (fake network, fake clock, fake capture). `ReplayCapture.swift` only
-  builds for iOS: `swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0`.
+  builds for iOS and its tests (`ReplayCaptureTests.swift`) need a simulator (the workflow runs both): `swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" --triple arm64-apple-ios15.0`.
 
 ## Release
 - Raise the `"sv"` version string with any change: twice in `Analytics.swift`, once in `Replay.swift` (they must
@@ -28,6 +29,9 @@ do the same, keep them in step.
   in a dictionary literal under `Sources/` as sent: build saved copies by subscript or end the line `// not sent`.
 - Recording data never goes to disk; only replay settings, consent and the opt-out flag (UserDefaults).
 - Replay state lives on the SDK's serial queue; UIKit is only touched on the main thread (`ReplayCapture`).
+- Taps (since 1.5.0) are judged against the screen read when the finger goes down, before the app reacts; anything
+  grey or unread drops the tap. `ReplayPrivacy.swift` must stay the same as the other three SDKs' copies
+  (`tap_vectors.json`). The server drops all taps sent by versions before this.
 - No `async`/`@MainActor` (Swift 5 mode, no concurrency checking) and no method swizzling.
 
 ## Read next

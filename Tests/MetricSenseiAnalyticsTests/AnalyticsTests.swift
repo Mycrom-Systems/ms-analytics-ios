@@ -135,7 +135,7 @@ final class AnalyticsTests: XCTestCase {
         XCTAssertEqual(batches.count, 1)
         let body = batches[0]
         XCTAssertEqual(body["site"] as? String, "MS-TEST0001")
-        XCTAssertEqual(body["sv"] as? String, "1.4.1")
+        XCTAssertEqual(body["sv"] as? String, "1.5.0")
         XCTAssertEqual((body["b"] as? String)?.count, 32)
         XCTAssertEqual((body["sid"] as? String)?.count, 32)
         XCTAssertEqual(body["vid"] as? String, a.visitorId)
@@ -320,7 +320,9 @@ final class AnalyticsTests: XCTestCase {
         flushAndWait(a)
         let on = ReplaySettings(on: true, sample: 25, maskText: false)
         XCTAssertEqual(a.replaySettings, on)
-        XCTAssertEqual(makeSDK(defaults: defaults).replaySettings, on, "kept for the next launch")
+        XCTAssertEqual(
+            makeSDK(defaults: defaults).replaySettings, ReplaySettings(on: true, sample: 25, maskText: true),
+            "kept for the next launch, with text hidden until the site answers")
 
         StubProtocol.reset(status: 202)
         a.screen("Next")

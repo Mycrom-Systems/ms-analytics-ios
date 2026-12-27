@@ -62,6 +62,7 @@ Name screens for recordings with `Analytics.shared.screen(...)`; frames are file
 
 ```swift
 Analytics.shared.setReplayConsent(true)   // after the person agreed, e.g. in your consent screen
+Analytics.markPrivate(pinPadView)         // PIN pads, card and health details, choices that are personal
 Analytics.unmask(headlineLabel)           // static text you are happy to show in recordings
 ```
 
@@ -70,7 +71,21 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
   with `Analytics.unmask(view)` (it covers the view and everything inside it), or give the view an
   `accessibilityIdentifier` starting `ms-unmask` (also in Interface Builder). `unmask` sets the identifier when
   the view has none; a view with its own identifier keeps it. When the site's "mask all text" setting is on, no
-  text is sent even for unmasked views.
+  text is sent even for unmasked views. After an app start no text is sent until the service has answered with
+  the site's settings.
+- `Analytics.markPrivate(view)`, or an `accessibilityIdentifier` starting `ms-private`, hides a view and everything
+  inside it: one grey box, nothing in it is read and no tap on it is recorded. It wins over `unmask`.
+- A number pad or keyboard the app draws itself from buttons or labels is found by its layout and shown as one grey
+  box. Don't rely on that alone. Not found: keys in a ring (a dial), a turned pad, rows shifted sideways or a middle
+  column set lower, fewer than seven keys on screen at once, keys taller than a fifth of the screen, keys that are
+  images, digits with letters of the same size beside them, digits in only two columns that aren't all there, and a
+  pad drawn in layers added to a plain view. Mark every PIN pad private.
+- The same rule makes many ordinary screens grey, in part or as a whole, and no tap on the grey is recorded: a feed with
+  three buttons under each post, a list with three values in a row (name, quantity, price) from about four rows on, a
+  product grid in three columns, wrapped tag chips, tables, calendars, and often a settings list with a label and a
+  value in each row. That is the safe side, but heatmaps of such screens will be nearly empty.
+- A view of the app's own that draws itself (`draw(_:)`) can't be read. No tap is recorded on one that is over 100 x
+  100 points and has nothing in it.
 - Text fields and editable text views (`UITextField`, `UITextView`, a `UISearchBar`'s field, SwiftUI's
   `TextField`) are always an empty "input" box, even when unmasked; secure entry fields are "secure" boxes. They
   can never be unmasked.
@@ -79,10 +94,15 @@ Analytics.unmask(headlineLabel)           // static text you are happy to show i
 - SwiftUI: SwiftUI draws its views through private layers that can't be read cheaply, so a SwiftUI screen (any
   `UIHostingController` area) is one grey box. UIKit views inside it (a `TextField`, a `UIViewRepresentable`, a map)
   are still shown on top with their own kinds. Reading SwiftUI's accessibility tree instead would make SwiftUI
-  build it once a second, which costs too much; screen names and taps are still recorded.
+  build it once a second, which costs too much. Screen names are still recorded; taps on a grey area are not.
 - Taps are watched by a gesture recognizer on the key window that never recognizes anything, so it never takes,
-  delays or cancels a touch. No method swizzling. The screen is read on the main thread at most once a second, and
-  a capture looks at no more than 5,000 views (400 nodes a frame, 200 characters a text).
+  delays or cancels a touch. No method swizzling. A tap on anything grey is dropped, judged by the screen at the
+  moment the finger goes down, so this also holds for the first tap on a PIN pad that has just opened. No tap is
+  recorded on a password field, and none until the service has answered in this app run.
+- The screen is read on the main thread at most once a second, and once more at a touch while recording. A read
+  looks at no more than 5,000 views (200 characters a text); a screen with more than that, with 400 boxes, or with
+  too many labels to look through for keypads (about 200 of different widths can be enough), is one grey box and keeps
+  no tap.
 - Recording data stays in memory (at most 3 unsent chunks) and is never written to disk. Only the site's replay
   settings and the consent flag are kept (UserDefaults).
 - `reset()`, `optOut()` and withdrawing consent stop recording and drop every unsent chunk.
@@ -109,9 +129,10 @@ license.
 `swift build && swift test` (on a Mac; the tests use a fake network, a fake clock and a fake screen capture).
 `Replay.swift` is replay's logic in plain Foundation, so its tests run on macOS; `ReplayCapture.swift` reads the
 screen and only builds for iOS (check it with `swift build --sdk "$(xcrun --sdk iphoneos --show-sdk-path)"
---triple arm64-apple-ios15.0`). The replay tests match the React Native SDK's case for case, and
-`Tests/MetricSenseiAnalyticsTests/Resources/hash_vectors.json` is a copy of the platform's sampling vectors
-(ms-analytics `tests/data/app_sdk/hash_vectors.json`): copy it again when that file changes.
+--triple arm64-apple-ios15.0`; its tests, `ReplayCaptureTests.swift`, run in a simulator: `xcodebuild test -scheme
+MetricSenseiAnalytics -destination "platform=iOS Simulator,name=<an iPhone>"`). The replay tests match the React Native SDK's case for case, and
+`hash_vectors.json` and `tap_vectors.json` in `Tests/MetricSenseiAnalyticsTests/Resources/` are copies of the files in
+ms-analytics `tests/data/app_sdk/` (the sampling vectors, and which taps may be kept): copy them again when they change.
 
 ## Releasing
 The version is the `"sv"` string, written three times that must agree: `Analytics.swift` (batches and failure
